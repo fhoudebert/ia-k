@@ -500,3 +500,22 @@ def test_looping_detection():
     assert book.looping("Le relieur répare l'atlas. " + "la la la " * 30)
     assert not book.looping("Une traduction ordinaire, sans rien qui se répète, "
                             "assez longue pour être examinée par la détection de boucle.")
+
+
+def test_partial_book_written_when_stopped_by_an_error(tmp_path):
+    """After an error, what is translated can be saved, as after a pause."""
+    g = FakeGemma(misbehave=lambda req, out: (
+        {"content": "", "stop_type": "eos"} if "panne" in req["prompt"] else None))
+    try:
+        src = _txt(tmp_path, ["Première phrase.", "Deuxième phrase."]
+                   + [f"Une panne numéro {i}." for i in range(4)])
+        job = book.prepare(tmp_path / "lib", settings_for(src, passes=1))
+        with pytest.raises(servers.ServerError):
+            book.run_job(job, g.translator(), lambda: False)
+        job = book.Job(job.folder)                          # as the application sees it
+        assert job.data["partial"] and job.partial.exists()
+        part = job.partial.read_text(encoding="utf-8")
+        assert "PREMIÈRE PHRASE." in part and "Une panne numéro 3." in part
+        assert "Partial book written" in _log(job)
+    finally:
+        g.close()

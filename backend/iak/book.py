@@ -1482,6 +1482,18 @@ def run_job(job: Job, translator: translate.Translator, should_pause) -> str:
     done_chars = fresh_chars = 0
     i_done = 0
     current = None
+
+    def write_partial() -> Path | None:
+        """The book as it stands, untranslated parts in the original."""
+        if not cache.data:                  # nothing translated, now or before
+            return None
+        partial = job.folder / f"{stem}.{tgt}.partial.{fmt}"
+        try:
+            write_book(book, partial, fmt)
+        except Exception as exc:  # noqa: BLE001 - must not hide the pause or the error
+            log(f"  (partial book not written: {exc})")
+            return None
+        return partial
     try:
         for i, ((name, unit), nch) in enumerate(zip(plan, unit_chars), start=1):
             if should_pause():
@@ -1504,20 +1516,26 @@ def run_job(job: Job, translator: translate.Translator, should_pause) -> str:
                      eta=int(eta) if eta is not None else None, stats=stats.as_dict())
     except PauseRequested:
         cache.close()
-        partial = None
-        if i_done:
-            try:
-                partial = job.folder / f"{stem}.{tgt}.partial.{fmt}"
-                write_book(book, partial, fmt)
-            except Exception as exc:  # noqa: BLE001 - the pause must not fail
-                log(f"  (partial book not written: {exc})")
-                partial = None
+        partial = write_partial()
         pct = int(100 * done_chars / total)
         job.save(status="paused", done_units=i_done, done_chars=done_chars, pct=pct,
                  eta=None, work_seconds=before + int(time.monotonic() - t0), partial=partial.name if partial else "", stats=stats.as_dict())
         log(f"Paused after {i_done}/{len(plan)} units ({pct} %). Resume at any time, "
             f"even after a restart.")
         return "paused"
+    except Exception:
+        # stopped by an error: the part translated so far can still be saved
+        # (the rest in the original language), as after a pause
+        cache.close()
+        partial = write_partial()
+        job.save(done_units=i_done, done_chars=done_chars,
+                 pct=int(100 * done_chars / total), eta=None,
+                 work_seconds=before + int(time.monotonic() - t0),
+                 partial=partial.name if partial else "", stats=stats.as_dict())
+        if partial:
+            log(f"Partial book written after {i_done}/{len(plan)} units: {partial.name} "
+                f"(the rest in the original language)")
+        raise
     except Exception:
         cache.close()
         job.save(done_units=i_done, done_chars=done_chars, pct=int(100 * done_chars / total),
