@@ -1541,12 +1541,6 @@ def run_job(job: Job, translator: translate.Translator, should_pause) -> str:
             log(f"Partial book written after {i_done}/{len(plan)} units: {partial.name} "
                 f"(the rest in the original language)")
         raise
-    except Exception:
-        cache.close()
-        job.save(done_units=i_done, done_chars=done_chars, pct=int(100 * done_chars / total),
-                 eta=None, stats=stats.as_dict(),
-                 work_seconds=before + int(time.monotonic() - t0))
-        raise
 
     cache.close()
     write_book(book, job.folder / out_name, fmt)
