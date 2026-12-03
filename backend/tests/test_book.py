@@ -519,3 +519,29 @@ def test_partial_book_written_when_stopped_by_an_error(tmp_path):
         assert "Partial book written" in _log(job)
     finally:
         g.close()
+
+
+def test_book_with_hy_mt(tmp_path):
+    """A chat model behind the "translategemma" alias: the explicit instruction,
+    the glossary and the sampling its authors advise."""
+    from .test_analyze import FakeChat
+    hymt = "/models/tencent/Hy-MT3-7B-GGUF/Hy-MT3-7B-Q4_K_M.gguf"
+    chat = FakeChat(reply=lambda req: req["messages"][0]["content"]
+                    .split("TEXT:\n", 1)[1].upper(),
+                    props={"model_path": hymt}, model_id="translategemma")
+    try:
+        tr = translate.Translator.connect(servers.Client(chat.url))
+        src = _txt(tmp_path, ["Le relieur rendra l'atlas.", "Le registre est complet."])
+        settings = settings_for(src, passes=1)
+        settings["glossary"] = "relieur = bookbinder"
+        job = book.prepare(tmp_path / "lib", settings)
+        assert book.run_job(job, tr, lambda: False) == "done"
+        assert "LE RELIEUR RENDRA L'ATLAS." in job.output.read_text(encoding="utf-8")
+        assert all(r["top_k"] == 20 and r["temperature"] == 0.7 for r in chat.requests)
+        assert any("bookbinder" in r["messages"][0]["content"] for r in chat.requests)
+        log = _log(job)
+        assert "Hy-MT3-7B-Q4_K_M.gguf" in log and "mode chat" in log
+        assert "Sampling advised by the model's authors" in log
+        assert job.data["model"] == "Hy-MT3-7B-Q4_K_M.gguf"
+    finally:
+        chat.close()

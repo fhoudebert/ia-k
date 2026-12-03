@@ -167,7 +167,9 @@ Installing: [README.md](README.md).
     again, a little warmer and with repetitions penalised; a block it never
     translates is left in the original and named in the log, and the book
     stops only if it fails on three small blocks in a row.
-- TranslateGemma when its server runs, otherwise the chat model.
+- TranslateGemma when its server runs, otherwise the chat model. Tencent's
+  Hy-MT3 7B can take TranslateGemma's place (`TRANSLATE_MODEL`, see
+  [SERVERS.md](SERVERS.md)).
 
 ## Good to know
 

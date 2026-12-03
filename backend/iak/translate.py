@@ -19,7 +19,7 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .servers import Client, ServerError
@@ -145,12 +145,38 @@ def _length_ok(source: str, out: str) -> bool:
     return bool(out) and len(out) >= 0.4 * len(source.strip())
 
 
+# Sampling advised by a model's authors, in place of IA-K's (temperature 0.1,
+# top_p 0.95), recognised by a piece of the model's file name or alias.
+SAMPLING = {
+    # Tencent Hy-MT (1.8B, 7B): temperature 0.7, top_p 0.6, top_k 20,
+    # repetition_penalty 1.05 (Hy-MT3 README)
+    "hy-mt": {"temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05},
+}
+
+
+def model_format(props: dict, model: str) -> str:
+    """translategemma (its own prompt, language codes) or chat (an explicit
+    instruction). The model file decides when the server names it: the alias
+    "translategemma" of the launch scripts then says nothing of the model."""
+    if props.get("translategemma"):
+        return "translategemma"
+    name = (props.get("model_path") or model or "").lower()
+    return "translategemma" if "translategemma" in name else "chat"
+
+
+def sampling_for(props: dict, model: str) -> dict:
+    names = f"{props.get('model_path') or ''} {model}".lower().replace("_", "-")
+    return next((dict(v) for k, v in SAMPLING.items() if k in names), {})
+
+
 @dataclass
 class Translator:
     client: Client
     format: str = "chat"            # translategemma | chat
     n_ctx: int = 8192
     model: str = ""
+    sampling: dict = field(default_factory=dict)   # the authors' settings, if known
+    path: str = ""                  # the model file, when the server tells it
 
     @classmethod
     def connect(cls, client: Client) -> "Translator":
@@ -159,9 +185,13 @@ class Translator:
             model = client.model()
         except ServerError as exc:
             raise TranslateError(f"translation server unavailable: {exc}") from exc
-        fmt = "translategemma" if (props.get("translategemma")
-                                   or "translategemma" in model.lower()) else "chat"
-        return cls(client, fmt, props.get("n_ctx") or 8192, model)
+        return cls(client, model_format(props, model), props.get("n_ctx") or 8192,
+                   model, sampling_for(props, model), props.get("model_path") or "")
+
+    @property
+    def label(self) -> str:
+        """The model by its file name: the alias of the launch scripts hides it."""
+        return re.split(r"[\\/]", self.path)[-1] if self.path else self.model
 
     @property
     def piece_chars(self) -> int:
@@ -176,7 +206,8 @@ class Translator:
                                        temperature, stop=["<end_of_turn>", "<start_of_turn>"])
         else:
             out = self.client.chat([{"role": "user", "content": prompt_chat(src, tgt, text)}],
-                                   max_tokens=budget, temperature=temperature)
+                                   max_tokens=budget, temperature=temperature,
+                                   extra=self.sampling or None)
         return _clean(out)
 
     def translate(self, text: str, src: str, tgt: str, progress=None) -> str:

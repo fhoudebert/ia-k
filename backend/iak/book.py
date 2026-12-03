@@ -187,6 +187,7 @@ class BookClient:
         self.fmt = tr.format
         self.n_ctx = tr.n_ctx or 8192
         self.model = tr.model
+        self.sampling = dict(tr.sampling)   # the model authors' settings, if known
         self.stats = stats
         self.log = log
         self.last_limit = 0         # tokens allowed to the last call
@@ -215,6 +216,7 @@ class BookClient:
                    "temperature": temperature, "top_p": 0.95,
                    "max_tokens": self.max_tokens_for(prompt, text), "stream": False,
                    "cache_prompt": True, "chat_template_kwargs": {"enable_thinking": False}}
+        payload.update(self.sampling)
         if anti_loop:
             payload.update(self.ANTI_LOOP)
         data = self._post(self.client.v1 + "/chat/completions", payload)
@@ -1441,8 +1443,11 @@ def run_job(job: Job, translator: translate.Translator, should_pause) -> str:
     glossary = parse_glossary(d.get("glossary", ""))
     log("-" * 60)
     log(f"Book: {d.get('name')}  ·  {lang_name(src)} -> {lang_name(tgt)}  ·  {passes} pass(es)")
-    log(f"Server: {translator.client.root}  ·  {translator.model}  ·  context "
+    log(f"Server: {translator.client.root}  ·  {translator.label}  ·  context "
         f"{client.n_ctx}  ·  mode {client.fmt}  ·  blocks of {max_chars} chars")
+    if client.sampling:
+        log("Sampling advised by the model's authors: "
+            + ", ".join(f"{k} {v}" for k, v in client.sampling.items()))
     if glossary:
         log(f"Glossary: {len(glossary)} entries"
             + ("  (TranslateGemma: used by the revision passes)"
@@ -1471,7 +1476,7 @@ def run_job(job: Job, translator: translate.Translator, should_pause) -> str:
     fmt = output_format(kind, d.get("format"))
     out_name = f"{stem}.{tgt}{trial}.{fmt}"
     job.save(src=src, src_detected=d.get("src") in (None, "", "auto"), mode=client.fmt,
-             model=translator.model, n_ctx=client.n_ctx, block_chars=max_chars,
+             model=translator.label, n_ctx=client.n_ctx, block_chars=max_chars,
              units=len(plan), done_units=already, chars=total,
              done_chars=sum(n for (_, u), n in zip(plan, unit_chars)
                             if all(tr.final_of(s) is not None for s in u)),

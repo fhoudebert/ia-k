@@ -240,3 +240,43 @@ def test_same_language_is_refused(tmp_path, native_pdf):
         assert tg.prompts == []
     finally:
         tg.close()
+
+
+# ---------------------------------------------------------------- other models
+
+HYMT = r"D:\ia\models\tencent\Hy-MT3-7B-GGUF\Hy-MT3-7B-Q4_K_M.gguf"
+
+
+def test_model_format_follows_the_file_not_the_alias():
+    # the launch scripts always name the server "translategemma"
+    assert translate.model_format({"model_path": HYMT}, "translategemma") == "chat"
+    assert translate.model_format({"model_path": "/m/translategemma-12b-it-q4_k_m.gguf"},
+                                  "translategemma") == "translategemma"
+    assert translate.model_format({"translategemma": True, "model_path": "/m/x.gguf"},
+                                  "x") == "translategemma"
+    # a server that does not tell its file: the name decides
+    assert translate.model_format({}, "translategemma") == "translategemma"
+    assert translate.model_format({}, "gemma-4-26b") == "chat"
+
+
+def test_sampling_of_the_model_authors():
+    hy = translate.sampling_for({"model_path": HYMT}, "translategemma")
+    assert hy == {"temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05}
+    assert translate.sampling_for({}, "hy_mt3_7b") == hy
+    assert translate.sampling_for({"model_path": "/m/translategemma.gguf"}, "x") == {}
+    hy["top_k"] = 0                                     # a copy, not the table
+    assert translate.SAMPLING["hy-mt"]["top_k"] == 20
+
+
+def test_hy_mt_behind_the_translategemma_alias():
+    chat = FakeChat(reply=lambda req: "The atlas was damaged.",
+                    props={"model_path": HYMT}, model_id="translategemma")
+    try:
+        tr = translate.Translator.connect(servers.Client(chat.url))
+        assert tr.format == "chat" and tr.label == "Hy-MT3-7B-Q4_K_M.gguf"
+        assert tr.translate("L'atlas était endommagé.", "fr", "en") == "The atlas was damaged."
+        req = chat.requests[0]
+        assert req["top_k"] == 20 and req["temperature"] == 0.7 and req["top_p"] == 0.6
+        assert "Translate the following French text into English" in req["messages"][0]["content"]
+    finally:
+        chat.close()

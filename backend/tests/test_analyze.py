@@ -12,7 +12,7 @@ from iak.library import Library
 
 
 class FakeChat:
-    def __init__(self, vision=True, reply=None):
+    def __init__(self, vision=True, reply=None, props=None, model_id="gemma-4-26b"):
         self.requests, self.vision = [], vision
         self.reply = reply or (lambda req: f"answer {len(self.requests)}")
         outer = self
@@ -28,9 +28,10 @@ class FakeChat:
             def do_GET(self):
                 if self.path == "/props":
                     self._send({"modalities": {"vision": outer.vision},
-                                "default_generation_settings": {"n_ctx": 8192}})
+                                "default_generation_settings": {"n_ctx": 8192},
+                                **(props or {})})
                 else:
-                    self._send({"data": [{"id": "gemma-4-26b"}]})
+                    self._send({"data": [{"id": model_id}]})
 
             def do_POST(self):
                 req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))

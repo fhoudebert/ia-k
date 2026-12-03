@@ -43,6 +43,9 @@ MODELS_DIR="${MODELS_DIR:-$HOME/ia/models}"
 # TRANSLATE_CTX="${TRANSLATE_CTX:-8192}"
 # TRANSLATE_NGL="${TRANSLATE_NGL:-99}"
 # TRANSLATE_MODEL="$HOME/ia/models/translategemma-12b-it-q4_k_m.gguf"
+#   or Tencent Hy-MT3 7B (5 GB, 8192 tokens at most; IA-K recognises it by
+#   its file and uses the sampling its authors advise):
+# TRANSLATE_MODEL="$HOME/ia/models/Hy-MT3-7B-Q4_K_M.gguf"
 
 # --- embedding server (profile embed, every serveurs-*.sh): on the CPU by
 #     default (99 = on the GPU) ---

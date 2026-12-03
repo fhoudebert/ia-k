@@ -427,7 +427,7 @@ def job_translate(app: App, lib: Library, job: Job):
         raise translate.TranslateError("the language of the text could not be detected: choose it")
     tr = translate.translator_for(app.host, app.host.api_key)
     text = tr.translate(p["text"], src, tgt, _progress(job, "translate"))
-    return {"text": text, "src": src, "tgt": tgt, "model": tr.model, "format": tr.format,
+    return {"text": text, "src": src, "tgt": tgt, "model": tr.label, "format": tr.format,
             "seconds": round(time.perf_counter() - t0, 1)}
 
 
@@ -452,7 +452,7 @@ def job_translate_document(app: App, lib: Library, job: Job):
         out = translate.translate_document(lib, tr, p["doc_id"], src, tgt,
                                            p.get("refresh", False), _progress(job, "translate"))
         out["doc_id"] = p["doc_id"]
-    return {**out, "model": tr.model, "format": tr.format,
+    return {**out, "model": tr.label, "format": tr.format,
             "seconds": round(time.perf_counter() - t0, 1)}
 
 
