@@ -43,6 +43,9 @@ rem set "TRANSLATE_PORT=8083"
 rem set "TRANSLATE_CTX=8192"
 rem set "TRANSLATE_NGL=99"
 rem set "TRANSLATE_MODEL=E:\models\translategemma-12b-it-q4_k_m.gguf"
+rem   or Tencent Hy-MT3 7B (5 GB, 8192 tokens at most; IA-K recognises it by
+rem   its file and uses the sampling its authors advise):
+rem set "TRANSLATE_MODEL=E:\models\Hy-MT3-7B-Q4_K_M.gguf"
 
 rem --- embedding server (profile embed, every serveurs-*.bat), the same
 rem     server as embeddinggemma-rag.bat: on the CPU by default (99 = iGPU)

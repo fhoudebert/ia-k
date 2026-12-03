@@ -43,7 +43,10 @@ translates better and faster).
   - for translation: TranslateGemma 12B in GGUF, for instance
     `NikolayKozloff/translategemma-12b-it-Q4_K_M-GGUF`:
     `translategemma-12b-it-q4_k_m.gguf` (about 7 GB; the 4B is lighter and
-    less accurate)
+    less accurate); or Tencent's Hy-MT3 7B,
+    [`tencent/Hy-MT3-7B-GGUF`](https://huggingface.co/tencent/Hy-MT3-7B-GGUF):
+    `Hy-MT3-7B-Q4_K_M.gguf` (5 GB, faster; its context stops at 8,192
+    tokens; needs a recent llama.cpp)
 
 ## Starting them
 
@@ -154,6 +157,14 @@ server\llama-server.bat translate
 The `translate` profile runs TranslateGemma with its own template
 (`--jinja`); IA-K recognises it and sends it the exact prompt the model was
 trained on, page by page or in pieces of about 3,000 characters.
+
+Another translation model goes in `TRANSLATE_MODEL` the same way. IA-K
+recognises the model by its file (llama-server's `/props`), not by the
+server's alias, which stays `translategemma`: any other model gets an
+explicit instruction, with the glossary and the formatting tags of a book.
+For Tencent's Hy-MT (file name containing `Hy-MT`), IA-K also uses the
+sampling its authors advise: temperature 0.7, top_p 0.6, top_k 20, repeat
+penalty 1.05. The book's log names the model file and these settings.
 
 ## Telling IA-K where they are
 

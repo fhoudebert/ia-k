@@ -47,10 +47,20 @@ set "QWENVL_MMPROJ=%MODELS_DIR%\lmstudio-community\Qwen3-VL-8B-Instruct-GGUF\mmp
 set "QWENVL_UBATCH=2048"
 set "QWENVL_CTX=12288"
 
+
+
+
+rem --- translation server, Hy-MT3-7B de tencent
+rem set "TRANSLATE_MODEL=%MODELS_DIR%\tencent\Hy-MT3-7B-GGUF\Hy-MT3-7B-Q4_K_M.gguf"
+rem set "TRANSLATE_CTX=8192"
+
 rem --- translation server, TranslateGemma 12B (profile translate,
 rem     serveurs-traduction.bat), all on the iGPU
+
 set "TRANSLATE_MODEL=%MODELS_DIR%\NikolayKozloff\translategemma-12b-it-Q4_K_M-GGUF\translategemma-12b-it-q4_k_m.gguf"
-set "TRANSLATE_CTX=8192"
+set "TRANSLATE_CTX=16384"
+rem   or Tencent Hy-MT3 7B, lighter and faster (its context stops at 8192):
+rem set "TRANSLATE_MODEL=%MODELS_DIR%\tencent\Hy-MT3-7B-GGUF\Hy-MT3-7B-Q4_K_M.gguf"
 
 rem --- embedding server, EmbeddingGemma 300M (profile embed, every
 rem     serveurs-*.bat) on the CPU, as in embeddinggemma-rag.bat

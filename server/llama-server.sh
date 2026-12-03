@@ -7,7 +7,7 @@
 #    gemma26  Gemma 4 26B-A4B QAT + vision          (port CHAT_PORT)
 #    qwenvl   optional dedicated vision model       (port VISION_PORT)
 #    embed    EmbeddingGemma 300M, embeddings only  (port EMBED_PORT)
-#    translate  TranslateGemma 12B, translation     (port TRANSLATE_PORT)
+#    translate  TranslateGemma 12B or Hy-MT3 7B     (port TRANSLATE_PORT)
 #
 #  Personal settings go in server/local.sh (copy local.example.sh); any
 #  variable can also be given in the environment: CTX=8192 server/llama-server.sh

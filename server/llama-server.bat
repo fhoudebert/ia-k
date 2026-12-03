@@ -7,7 +7,7 @@ rem    gemma12  Gemma 4 12B QAT + vision projector   (default, port CHAT_PORT)
 rem    gemma26  Gemma 4 26B-A4B QAT + vision          (port CHAT_PORT)
 rem    qwenvl   optional dedicated vision model       (port VISION_PORT)
 rem    embed    EmbeddingGemma 300M, embeddings only  (port EMBED_PORT)
-rem    translate  TranslateGemma 12B, translation     (port TRANSLATE_PORT)
+rem    translate  TranslateGemma 12B or Hy-MT3 7B     (port TRANSLATE_PORT)
 rem
 rem  Personal settings (model paths, ports, memory options) go in
 rem  server\local.bat : copy local.example.bat (or local.hx370.bat, the

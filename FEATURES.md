@@ -162,8 +162,14 @@ Installing: [README.md](README.md).
   - a *Trial* on the first three blocks;
   - *Pause* and *Resume*, even after shutting the computer down; the log
     shows the time left (a long book: hours, a night with two passes);
-  - *Save as…*, or *Add to the library* to search the translation.
-- TranslateGemma when its server runs, otherwise the chat model.
+  - *Save as…*, or *Add to the library* to search the translation;
+  - a model caught in a loop (the same words until the token limit) is asked
+    again, a little warmer and with repetitions penalised; a block it never
+    translates is left in the original and named in the log, and the book
+    stops only if it fails on three small blocks in a row.
+- TranslateGemma when its server runs, otherwise the chat model. Tencent's
+  Hy-MT3 7B can take TranslateGemma's place (`TRANSLATE_MODEL`, see
+  [SERVERS.md](SERVERS.md)).
 
 ## Good to know
 

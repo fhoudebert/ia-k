@@ -25,10 +25,12 @@ def shout(text: str) -> str:
 
 class FakeGemma:
     """/completion for TranslateGemma's prompt, the explicit one and revisions.
-    keep_groups=False drops the <seg> tags of grouped units."""
+    keep_groups=False drops the <seg> tags of grouped units; misbehave(req,
+    out) may return another answer (a loop cut at the limit, nothing...)."""
 
-    def __init__(self, keep_groups=True, n_ctx=8192, delay=0.0):
+    def __init__(self, keep_groups=True, n_ctx=8192, delay=0.0, misbehave=None):
         self.prompts = []
+        self.requests = []
         self.keep_groups = keep_groups
         outer = self
 
@@ -61,7 +63,9 @@ class FakeGemma:
                     out = shout(p.split(":\n\n\n", 1)[1])
                 if not outer.keep_groups and out.count("<seg") > 1:
                     out = re.sub(r"</?seg[^>]*>", "", out)
-                self._send({"content": out, "stop_type": "eos"})
+                outer.requests.append(req)
+                odd = misbehave(req, out) if misbehave else None
+                self._send(odd or {"content": out, "stop_type": "eos"})
 
             def log_message(self, *a):
                 pass
@@ -420,3 +424,124 @@ def test_api_books(tmp_path, txt_file):
         srv.shutdown()
         srv.server_close()
         g.close()
+
+
+# ---------------------------------------------------------------- cut or empty outputs
+
+LOOP = {"content": "ET ENCORE " * 60, "stop_type": "limit"}
+
+
+def _txt(tmp_path, paras):
+    path = tmp_path / "livre.txt"
+    path.write_text("\n\n".join(paras) + "\n", encoding="utf-8")
+    return path
+
+
+def _log(job):
+    return (job.folder / "book.log").read_text(encoding="utf-8")
+
+
+def test_loop_tried_again_with_repetitions_penalised(tmp_path):
+    """A model looping at 0.1 is asked again, warmer, with DRY and a repeat
+    penalty, instead of the block being cut and the book stopped."""
+    def misbehave(req, out):
+        if "boucle" in req["prompt"] and "dry_multiplier" not in req:
+            return LOOP
+    g = FakeGemma(misbehave=misbehave)
+    try:
+        src = _txt(tmp_path, ["Une phrase qui boucle chez le modèle.", "Une autre phrase."])
+        job = book.prepare(tmp_path / "lib", settings_for(src, passes=1))
+        assert book.run_job(job, g.translator(), lambda: False) == "done"
+        assert "UNE PHRASE QUI BOUCLE" in job.output.read_text(encoding="utf-8")
+        assert job.data["stats"]["loop_retries"] >= 1
+        assert job.data["stats"]["kept_original"] == 0
+        log = _log(job)
+        assert "the model repeats itself" in log and "ET ENCORE" in log
+        retry = [r for r in g.requests if "dry_multiplier" in r]
+        assert retry and retry[0]["repeat_penalty"] > 1 and retry[0]["temperature"] > 0.1
+        # the first try of a block is never penalised
+        assert all("dry_multiplier" not in r for r in g.requests if "boucle" not in r["prompt"])
+    finally:
+        g.close()
+
+
+def test_stubborn_block_left_in_the_original(tmp_path):
+    def misbehave(req, out):
+        if "obstinée" in req["prompt"]:
+            return LOOP
+    g = FakeGemma(misbehave=misbehave)
+    try:
+        src = _txt(tmp_path, ["Première phrase.", "Une phrase obstinée.", "Dernière phrase."])
+        job = book.prepare(tmp_path / "lib", settings_for(src, passes=1))
+        assert book.run_job(job, g.translator(), lambda: False) == "done"
+        out = job.output.read_text(encoding="utf-8")
+        assert "PREMIÈRE PHRASE." in out and "DERNIÈRE PHRASE." in out
+        assert "Une phrase obstinée." in out
+        assert job.data["stats"]["kept_original"] == 1
+        assert "LEFT IN THE ORIGINAL" in _log(job)
+    finally:
+        g.close()
+
+
+def test_model_failing_everywhere_stops_the_book(tmp_path):
+    g = FakeGemma(misbehave=lambda req, out: {"content": "", "stop_type": "eos"})
+    try:
+        src = _txt(tmp_path, [f"Phrase numéro {i}." for i in range(5)])
+        job = book.prepare(tmp_path / "lib", settings_for(src, passes=1))
+        with pytest.raises(servers.ServerError, match="empty answer from the model"):
+            book.run_job(job, g.translator(), lambda: False)
+        assert "empty answer from the model" in _log(job)
+    finally:
+        g.close()
+
+
+def test_looping_detection():
+    assert book.looping("ET ENCORE " * 30)
+    assert book.looping("Le relieur répare l'atlas. " + "la la la " * 30)
+    assert not book.looping("Une traduction ordinaire, sans rien qui se répète, "
+                            "assez longue pour être examinée par la détection de boucle.")
+
+
+def test_partial_book_written_when_stopped_by_an_error(tmp_path):
+    """After an error, what is translated can be saved, as after a pause."""
+    g = FakeGemma(misbehave=lambda req, out: (
+        {"content": "", "stop_type": "eos"} if "panne" in req["prompt"] else None))
+    try:
+        src = _txt(tmp_path, ["Première phrase.", "Deuxième phrase."]
+                   + [f"Une panne numéro {i}." for i in range(4)])
+        job = book.prepare(tmp_path / "lib", settings_for(src, passes=1))
+        with pytest.raises(servers.ServerError):
+            book.run_job(job, g.translator(), lambda: False)
+        job = book.Job(job.folder)                          # as the application sees it
+        assert job.data["partial"] and job.partial.exists()
+        part = job.partial.read_text(encoding="utf-8")
+        assert "PREMIÈRE PHRASE." in part and "Une panne numéro 3." in part
+        assert "Partial book written" in _log(job)
+    finally:
+        g.close()
+
+
+def test_book_with_hy_mt(tmp_path):
+    """A chat model behind the "translategemma" alias: the explicit instruction,
+    the glossary and the sampling its authors advise."""
+    from .test_analyze import FakeChat
+    hymt = "/models/tencent/Hy-MT3-7B-GGUF/Hy-MT3-7B-Q4_K_M.gguf"
+    chat = FakeChat(reply=lambda req: req["messages"][0]["content"]
+                    .split("TEXT:\n", 1)[1].upper(),
+                    props={"model_path": hymt}, model_id="translategemma")
+    try:
+        tr = translate.Translator.connect(servers.Client(chat.url))
+        src = _txt(tmp_path, ["Le relieur rendra l'atlas.", "Le registre est complet."])
+        settings = settings_for(src, passes=1)
+        settings["glossary"] = "relieur = bookbinder"
+        job = book.prepare(tmp_path / "lib", settings)
+        assert book.run_job(job, tr, lambda: False) == "done"
+        assert "LE RELIEUR RENDRA L'ATLAS." in job.output.read_text(encoding="utf-8")
+        assert all(r["top_k"] == 20 and r["temperature"] == 0.7 for r in chat.requests)
+        assert any("bookbinder" in r["messages"][0]["content"] for r in chat.requests)
+        log = _log(job)
+        assert "Hy-MT3-7B-Q4_K_M.gguf" in log and "mode chat" in log
+        assert "Sampling advised by the model's authors" in log
+        assert job.data["model"] == "Hy-MT3-7B-Q4_K_M.gguf"
+    finally:
+        chat.close()
