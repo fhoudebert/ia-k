@@ -110,6 +110,8 @@ class Stats:
         self.suspicious = 0
         self.untranslated = 0
         self.tags_rescued = 0
+        self.loop_retries = 0       # cut or empty output, tried again
+        self.kept_original = 0      # blocks the model never translated
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -175,6 +177,10 @@ class BookClient:
     Gemma turn with our own instruction."""
 
     retry_delay = 5.0
+    # llama-server samplers against a model that repeats itself (second try only:
+    # a faithful translation may repeat a name or a phrase)
+    ANTI_LOOP = {"repeat_penalty": 1.1, "repeat_last_n": 256, "dry_multiplier": 0.8,
+                 "dry_base": 1.75, "dry_allowed_length": 3}
 
     def __init__(self, tr: translate.Translator, stats: Stats, log) -> None:
         self.client = tr.client
@@ -183,6 +189,7 @@ class BookClient:
         self.model = tr.model
         self.stats = stats
         self.log = log
+        self.last_limit = 0         # tokens allowed to the last call
 
     def _post(self, url: str, payload: dict) -> dict:
         last = None
@@ -199,13 +206,17 @@ class BookClient:
     def max_tokens_for(self, prompt: str, text: str) -> int:
         want = int(len(text) * 0.7) + 256
         room = self.n_ctx - int(len(prompt) * 0.45) - 64
-        return max(256, min(want, room))
+        self.last_limit = max(256, min(want, room))
+        return self.last_limit
 
-    def chat(self, prompt: str, text: str, temperature: float) -> tuple[str, bool]:
+    def chat(self, prompt: str, text: str, temperature: float,
+             anti_loop: bool = False) -> tuple[str, bool]:
         payload = {"model": "", "messages": [{"role": "user", "content": prompt}],
                    "temperature": temperature, "top_p": 0.95,
                    "max_tokens": self.max_tokens_for(prompt, text), "stream": False,
                    "cache_prompt": True, "chat_template_kwargs": {"enable_thinking": False}}
+        if anti_loop:
+            payload.update(self.ANTI_LOOP)
         data = self._post(self.client.v1 + "/chat/completions", payload)
         self.stats.calls += 1
         try:
@@ -215,11 +226,14 @@ class BookClient:
             raise ServerError(f"unexpected answer: {str(data)[:200]}") from exc
         return out, choice.get("finish_reason") == "length"
 
-    def gemma_raw(self, user_text: str, text: str, temperature: float) -> tuple[str, bool]:
+    def gemma_raw(self, user_text: str, text: str, temperature: float,
+                  anti_loop: bool = False) -> tuple[str, bool]:
         prompt = "<start_of_turn>user\n" + user_text + "<end_of_turn>\n<start_of_turn>model\n"
         payload = {"prompt": prompt, "n_predict": self.max_tokens_for(prompt, text),
                    "temperature": temperature, "top_p": 0.95,
                    "stop": ["<end_of_turn>", "<start_of_turn>"], "cache_prompt": True}
+        if anti_loop:
+            payload.update(self.ANTI_LOOP)
         data = self._post(self.client.root + "/completion", payload)
         self.stats.calls += 1
         truncated = data.get("stop_type") == "limit" or bool(data.get("stopped_limit"))
@@ -336,6 +350,13 @@ def length_ok(source: str, out: str) -> bool:
     return 0.35 * n <= m <= 3.0 * n
 
 
+def looping(out: str) -> bool:
+    """Does the output end by going round in circles (the same words again
+    and again until the token limit)?"""
+    s = re.sub(r"\s+", " ", out).strip()
+    return len(s) >= 120 and s.count(s[-40:]) >= 3
+
+
 # ---------------------------------------------------------------- passes
 
 class Engine:
@@ -344,6 +365,7 @@ class Engine:
         self.client, self.cache = client, cache
         self.src, self.tgt, self.passes = src, tgt, passes
         self.glossary, self.stats, self.log = glossary, stats, log
+        self.last_failure = ""      # why the last run() gave nothing, for the log
 
     def key(self, text: str) -> str:
         h = hashlib.sha1()
@@ -351,18 +373,30 @@ class Engine:
         h.update(text.encode("utf-8"))
         return h.hexdigest()
 
-    def _call_translate(self, text: str, temperature: float, generic: bool = False):
+    def _call_translate(self, text: str, temperature: float, generic: bool = False,
+                        anti_loop: bool = False):
         c = self.client
         if c.fmt == "translategemma" and generic:
             # explicit instruction (tag rule included) in a Gemma turn: the native
             # one says nothing of tags, which the model then readily drops
             return c.gemma_raw(prompt_translate(self.src, self.tgt, text, self.glossary),
-                               text, temperature)
+                               text, temperature, anti_loop)
         if c.fmt == "translategemma":
             return c.gemma_raw(prompt_translategemma(self.src, self.tgt, text), text,
-                               temperature)
+                               temperature, anti_loop)
         return c.chat(prompt_translate(self.src, self.tgt, text, self.glossary), text,
-                      temperature)
+                      temperature, anti_loop)
+
+    def _failure(self, text: str, out: str, truncated: bool) -> str:
+        """What went wrong, in words, with the end of a cut output."""
+        flat = re.sub(r"\s+", " ", unesc(re.sub(r"<[^>]+>", " ", text))).strip()
+        where = f"on a block of {len(text)} chars (\"{flat[:50]}…\")"
+        if not truncated:
+            return f"empty answer from the model {where}"
+        tail = re.sub(r"\s+", " ", out[-80:]).strip()
+        what = "repeats itself" if looping(out) else "does not stop"
+        return (f"output cut at {self.client.last_limit} tokens {where}: the model {what}"
+                + (f", it ends with \"…{tail}\"" if tail else ""))
 
     def untranslated(self, source: str, out: str) -> bool:
         """Did the model copy the original instead of translating it?"""
@@ -382,21 +416,38 @@ class Engine:
 
     def run(self, text: str, valid, generic: bool = False) -> str | None:
         """Translate text with every pass. valid(output) checks the structure
-        (tags). None when pass 1 is unusable (truncated or invalid): the caller
-        cuts smaller."""
+        (tags). None when pass 1 is unusable (truncated, empty or invalid) after
+        two tries: the caller cuts smaller; last_failure says why."""
         k = self.key(("generic|" if generic else "") + text)
         cur = self.cache.get(k, 1)
         if cur is not None:
             self.stats.cached += 1
         else:
-            for temperature in (0.1, 0.35):
-                out, truncated = self._call_translate(text, temperature, generic)
+            cur = None
+            for attempt, temperature in enumerate((0.1, 0.35)):
+                # the second try is a little warmer and, after a cut or empty
+                # output, penalises repetitions: a model caught in a loop at 0.1
+                # usually gets out of it
+                out, truncated = self._call_translate(text, temperature, generic,
+                                                      anti_loop=attempt > 0)
                 out = clean_output(out)
-                if truncated or not out or not valid(out):
+                if truncated or not out:
+                    self.last_failure = self._failure(text, out, truncated)
+                    self.log(f"  ! {self.last_failure}"
+                             + ("" if attempt else " — trying again"))
+                    if not attempt:
+                        self.stats.loop_retries += 1
+                    continue
+                if not valid(out):
+                    if cur is not None:
+                        break      # keep the first, valid, try
+                    self.last_failure = "the formatting tags were not kept"
                     return None
                 cur = out
                 if length_ok(text, out) and not self.untranslated(text, out):
                     break          # otherwise a second try, a little warmer
+            if cur is None:
+                return None
             if self.untranslated(text, cur):
                 self.stats.untranslated += 1
                 flat = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text)).strip()[:60]
@@ -519,6 +570,7 @@ class Translator:
         self.inline = True
         self._group_fails = 0
         self._inline_fails = 0
+        self._plain_fails = 0
 
     # The pass cache is keyed by the text of the UNIT sent to the model: when
     # the cutting changes between sessions (block size, context, model), those
@@ -574,21 +626,39 @@ class Translator:
             self.log("  ! the model does not keep the formatting tags: plain text from "
                      "now on (italics, notes... simplified)")
 
+    # blocks given up in a row before the book stops: one stubborn sentence is
+    # left in the original, but a model that fails everywhere is a server problem
+    PLAIN_FAIL_LIMIT = 3
+
     def plain_text(self, text: str, depth: int = 0) -> str:
         """Plain text, cut smaller as long as the model truncates its output."""
+        if not _LETTER.search(text):
+            return text                     # numbers, signs: nothing to translate
         limit = self.max_chars if depth == 0 else max(200, self.max_chars >> depth)
         if len(text) > limit:
             self.stats.split_long += 1 if depth == 0 else 0
             return " ".join(self.plain_text(c, depth + 1) for c in split_sentences(text, limit))
         res = self.engine.run(esc(text), lambda o: True)
         if res is not None:
+            self._plain_fails = 0
             return unesc(res)
         if depth < 4 and len(text) > 200:
             half = split_sentences(text, max(200, len(text) // 2 + 1))
             if len(half) > 1:
+                self.log(f"  ! cut in {len(half)} smaller blocks")
                 return " ".join(self.plain_text(c, depth + 1) for c in half)
-        raise ServerError("the model truncates its output even on a small block "
-                          "(context of the server too small?)")
+        self._plain_fails += 1
+        why = self.engine.last_failure or "no usable translation"
+        if self._plain_fails >= self.PLAIN_FAIL_LIMIT:
+            hint = ("try another model or quantization"
+                    if "repeats itself" in why or "empty" in why
+                    else "try a bigger TRANSLATE_CTX, or another model")
+            raise ServerError(f"the model failed on {self._plain_fails} small blocks in a row; "
+                              f"last one: {why} ({hint})")
+        self.stats.kept_original += 1
+        flat = re.sub(r"\s+", " ", text).strip()
+        self.log(f"  ! block LEFT IN THE ORIGINAL after every try: \"{flat[:60]}…\"")
+        return text
 
     def single(self, seg: Segment) -> None:
         final = self.final_of(seg)
@@ -1474,7 +1544,9 @@ def run_job(job: Job, translator: translate.Translator, should_pause) -> str:
                     (s.revisions_rejected, "revision(s) rejected"),
                     (s.suspicious, "translation(s) of suspicious length"),
                     (s.untranslated, "block(s) returned untranslated"),
-                    (s.tags_rescued, "tagged block(s) saved by the explicit instruction")):
+                    (s.tags_rescued, "tagged block(s) saved by the explicit instruction"),
+                    (s.loop_retries, "cut or empty output(s) tried again"),
+                    (s.kept_original, "block(s) LEFT IN THE ORIGINAL (see the log)")):
         if n:
             details.append(f"{n} {what}")
     log(f"Done in {fmt_duration(elapsed)}"

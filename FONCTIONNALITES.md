@@ -170,7 +170,11 @@ Installation : [README.md](README.md) ; en anglais : [FEATURES.md](FEATURES.md).
   - glossaire facultatif (« terme = traduction ») ;
   - essai sur les premiers blocs ;
   - **pause et reprise**, même après l'arrêt de l'ordinateur ;
-  - le livre traduit peut être enregistré ou ajouté à la bibliothèque.
+  - le livre traduit peut être enregistré ou ajouté à la bibliothèque ;
+  - un modèle qui boucle (les mêmes mots jusqu'à la limite de tokens) est
+    relancé un peu plus chaud, avec pénalité de répétition ; un bloc jamais
+    traduit reste en langue d'origine, signalé dans le journal, et le livre
+    ne s'arrête que si trois petits blocs de suite échouent.
 - TranslateGemma est utilisé quand son serveur tourne (avec sa consigne
   d'entraînement exacte), sinon le modèle de chat traduit.
 
