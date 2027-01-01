@@ -41,12 +41,18 @@ def files(lexicon: bool = True) -> dict[str, Path]:
     return out
 
 
+def _add(z: zipfile.ZipFile, source: Path, name: str) -> None:
+    """A text file with the same line ends whatever the system: git checks
+    them out as CRLF on Windows."""
+    z.writestr(name, source.read_bytes().replace(b"\r\n", b"\n"))
+
+
 def build(target: Path = ROOT / "dist" / "cited-document-answers.zip",
           lexicon: bool = True) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
         for name, source in files(lexicon).items():
-            z.write(source, name)
+            _add(z, source, name)
     if target.stat().st_size > LIMIT:
         raise SystemExit("the zip is over 50 MB")
     return target
@@ -102,11 +108,11 @@ def build_agensi(target: Path = ROOT / "dist" / "cited-document-answers-agensi.z
     target.parent.mkdir(parents=True, exist_ok=True)
     top = "cited-document-answers/"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(AGENSI / "SKILL.md", top + "SKILL.md")
-        z.write(AGENSI / "examples" / "session.md", top + "examples/session.md")
-        z.write(SKILL / "examples" / "letters.md", top + "examples/letters.md")
-        z.write(AGENSI / "references" / "old-prints.md", top + "references/old-prints.md")
-        z.write(ROOT / "LICENSE", top + "LICENSE.txt")
+        _add(z, AGENSI / "SKILL.md", top + "SKILL.md")
+        _add(z, AGENSI / "examples" / "session.md", top + "examples/session.md")
+        _add(z, SKILL / "examples" / "letters.md", top + "examples/letters.md")
+        _add(z, AGENSI / "references" / "old-prints.md", top + "references/old-prints.md")
+        _add(z, ROOT / "LICENSE", top + "LICENSE.txt")
         for script in sorted((AGENSI / "scripts").glob("*.py")):
             z.writestr(f"{top}scripts/{script.name}", standalone(script))
     return target
