@@ -16,7 +16,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import chunk, db, embed, extract, ocr, search
+from . import chunk, db, extract, ocr, search
+
+# embed (numpy, model server client) is imported where it is used: keyword
+# search works without it, as in the skill package (skill/)
 
 
 @dataclass
@@ -214,17 +217,20 @@ class Library:
     @property
     def vectors(self) -> embed.VectorIndex:
         if not hasattr(self, "_vindex"):
+            from . import embed
             self._vindex = embed.VectorIndex(self.con)
         return self._vindex
 
     def embed_pending(self, embedder: embed.Embedder, progress=None) -> int:
         """Check the embedding model, then embed the passages that lack a
         vector. Raises embed.EmbeddingMismatch for another model."""
+        from . import embed
         embed.check_model(self.con, embedder)
         return embed.embed_pending(self.con, embedder, progress)
 
     def rebuild_vectors(self, embedder: embed.Embedder, progress=None) -> int:
         """Drop every vector and embed everything again (model change)."""
+        from . import embed
         self.backup()
         embed.clear(self.con)
         embedder._checked = None
@@ -238,6 +244,7 @@ class Library:
             return search.search(self.con, query, limit, filters=filters), "kw"
         if embedder is None:
             raise ValueError("semantic search needs an embedding server")
+        from . import embed
         embed.check_model(self.con, embedder)
         qvec = embedder.query(query)
         if mode == "sem":

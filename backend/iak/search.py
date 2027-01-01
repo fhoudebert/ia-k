@@ -54,6 +54,10 @@ def fts_query(text: str) -> str:
         if word.lower() in STOPWORDS or (len(word) < 2 and not word.isdigit()):
             continue
         parts.append(f'"{word}"' + ("*" if star else ""))
+        # « nostre » also finds « noſtre » (a long s is never the last letter)
+        old = re.sub(r"s(?=\w)", "ſ", word.lower())
+        if old != word.lower():
+            parts.append(f'"{old}"' + ("*" if star else ""))
     seen, out = set(), []
     for p in parts:
         if p.lower() not in seen:

@@ -253,3 +253,32 @@ def structure(blocks: list[tuple], toc: list[str],
         if new is not None:
             out.append(new)
     return out, n
+
+
+# ---------------------------------------------------------------- numbered headings
+
+NUMBERED = re.compile(r"^(\d{1,2})((?:\.\d{1,2})*)\.?\s+(?=[^\W\d_])")
+
+
+def numbered(blocks: list[tuple]) -> tuple[list[tuple], int] | None:
+    """The headings of a typeset book that numbers them: « 4 HOLOCENE… » of
+    level 1, « 4.1 Introduction » of level 2, whatever their sizes. None when
+    the book does not (fewer than five, or no subdivision)."""
+    heads = [(i, NUMBERED.match(t)) for i, (k, t) in enumerate(blocks) if k in ("h1", "h2")]
+    marks = [m for _, m in heads if m]
+    if len(marks) < 5 or not any(m.group(2) for m in marks):
+        return None
+    out, n = list(blocks), 0
+    for j, (i, m) in enumerate(heads):
+        kind, text = blocks[i]
+        end = heads[j + 1][0] if j + 1 < len(heads) else len(blocks)
+        if m:
+            kind = "h2" if m.group(2) else "h1"
+        elif sum(c.isalpha() for c in text) < 4:
+            kind = "p"
+        elif kind == "h1" and not any(k != "img" and len(str(t)) > 60
+                                      for k, t in blocks[i + 1:end]):
+            kind = "p"                                # a title page
+        n += kind == "h1"
+        out[i] = (kind, text)
+    return out, n

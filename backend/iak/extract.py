@@ -19,6 +19,7 @@ from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
 from . import ocr as tess
+from . import wordlayer
 
 KINDS = {
     ".pdf": "pdf",
@@ -33,6 +34,9 @@ KINDS = {
 
 # below this many characters of native text, a PDF page is treated as scanned
 MIN_NATIVE_CHARS = 40
+# PDF and image reader: "pymupdf" (the application) or "pypdfium2" (the skill
+# package, which keeps to permissive licences; see pdfium.py)
+PDF_ENGINE = "pymupdf"
 OCR_DPI = 300
 TXT_UNIT_CHARS = 4000
 
@@ -75,6 +79,10 @@ def extract(path: str | Path, opts: Options | None = None) -> Extraction:
     kind = kind_of(path)
     if kind is None:
         raise ExtractError(f"unsupported file type: {Path(path).suffix or path}")
+    if PDF_ENGINE == "pypdfium2" and kind in ("pdf", "image"):
+        from . import pdfium
+        read = pdfium.extract_pdf if kind == "pdf" else pdfium.extract_image
+        return read(Path(path), opts)
     return {
         "pdf": extract_pdf, "image": extract_image, "docx": extract_docx,
         "txt": extract_txt, "md": extract_md, "html": extract_html,
@@ -84,6 +92,15 @@ def extract(path: str | Path, opts: Options | None = None) -> Extraction:
 
 # --------------------------------------------------------------------------
 # PDF and images (PyMuPDF)
+
+def glued(text: str) -> bool:
+    """The text layer of a scan whose OCR lost the spaces (« quefiplusieurs »):
+    a good part of its letters are in endless words. Latin letters only:
+    other scripts may write without spaces."""
+    words = re.findall(r"[A-Za-zÀ-ɏſ]+", re.sub(r"-\s*\n\s*", "", text))
+    letters = sum(map(len, words))
+    return letters > 200 and sum(len(w) for w in words if len(w) >= 16) > 0.28 * letters
+
 
 def _pymupdf():
     try:
@@ -119,9 +136,8 @@ def extract_pdf(path: Path, opts: Options) -> Extraction:
         for i, page in enumerate(doc):
             label = page.get_label() if hasattr(page, "get_label") else ""
             label = f"p. {label or i + 1}"
-            text = page.get_text("text")
-            if len(text.strip()) >= MIN_NATIVE_CHARS or not opts.ocr:
-                words = page.get_text("words")
+            text, words = wordlayer.text_and_words(page)
+            if len(text.strip()) >= MIN_NATIVE_CHARS and not glued(text) or not opts.ocr:
                 unit = Unit(label=label, locator={"page": i + 1}, text=text.strip(),
                             boxes=[[round(w[0], 1), round(w[1], 1), round(w[2], 1),
                                     round(w[3], 1), w[4], None] for w in words])

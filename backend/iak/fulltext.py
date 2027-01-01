@@ -19,19 +19,21 @@ import posixpath
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import numpy as np
 
-from . import bookformats, layout, ocr
-from .book import BookError, join_lines
+from . import bookformats, layout, ocr, pdfpage, wordlayer
+from .book import BookError
+from .layout import join_lines
+from .wordlayer import SCAN_COVER, is_scan
 
 GRID = 60                     # cells across a page for the illustration search
 MIN_AREA = 0.012              # an illustration covers at least this share of the page
 RENDER_DPI = 100              # page rendered to look for illustrations
 CROP_DPI = 150                # resolution of the illustrations kept
 JPEG_QUALITY = 82
-SCAN_COVER = 0.7              # a picture covering this much of a page is the scan itself
 
 
 class FullTextError(RuntimeError):
@@ -152,7 +154,9 @@ class Item:
     size: float | None = None
     pic: bookformats.Picture | None = None
     ocr: bool = False          # its size from OCR word heights (rough)
+    rough: bool = False        # its size from the text layer of a scan
     level: str | None = None   # h1, h2 or p decided by iak.structure
+    typeset: bool = False      # from a page that is no scan (iak.pdfpage)
 
 
 def _crop(page, rect_pt) -> bookformats.Picture:
@@ -193,11 +197,88 @@ def page_pictures(page, word_rects_pt) -> list[tuple[float, bookformats.Picture]
     return sorted(out, key=lambda t: t[0])
 
 
-def _native_items(page, illustrations: bool) -> list[Item]:
+def _typeset_items(page, illustrations: bool, style: pdfpage.Style) -> list[Item]:
+    """A page that is no scan: paragraphs, and its figures with their labels
+    as pictures followed by their captions (iak.pdfpage)."""
+    got = pdfpage.read(page, style)
+    texts = []
+    for t, size, top in layout.paragraphs(got.lines):
+        it = Item("text", t, round(size, 1), typeset=True)
+        if pdfpage.BULLET.match(t):
+            it.text, it.kind = pdfpage.BULLET.sub("", t), "li"
+            if not it.text:
+                continue
+        texts.append((top, it))
+    groups = []
+    for f in got.figures:
+        group = []
+        if f.rect and illustrations:
+            group.append(Item("img", pic=_crop(page, f.rect)))
+        if f.caption:
+            group.append(Item("caption", f.caption))
+        groups.append((f.top, group))
+    if illustrations and not any(f.rect for f in got.figures):
+        words = text_rects([list(w[:4]) + [w[4], None] for w in page.get_text("words")])
+        groups += [(top, [Item("img", pic=pic)]) for top, pic in page_pictures(page, words)]
+    if not got.columns:
+        entries = [(top, [it]) for top, it in texts] + groups
+        entries.sort(key=lambda e: e[0])
+        return [it for _, g in entries for it in g]
+    # in columns the text keeps the order of the file: figures before or after it
+    half = page.rect.height * 0.45
+    return ([it for top, g in groups if top < half for it in g] + [it for _, it in texts]
+            + [it for top, g in groups if top >= half for it in g])
+
+
+def _head_key(lines) -> str:
+    text = "".join(ln["text"] for ln in layout.head_row(lines)).lower()
+    return "".join(c for c in text.replace("ſ", "s").replace("f", "s") if c.isalpha())
+
+
+def running_rows(pdf) -> set[int]:
+    """The scanned pages (from 0) whose first row is a running head: nearly
+    the same as on a page close by, however the OCR read it each time
+    (« de la Louisiane. 21 », « delaLoüifiane. 23 »)."""
+    from . import structure
+    keys = []
+    for page in pdf:
+        if not is_scan(page):
+            keys.append("")
+            continue
+        lines = layout.native_lines(page)
+        if structure.is_toc_page([ln["text"] for ln in lines[:2]]):
+            return set()                  # iak.structure needs the heads, and drops them
+        keys.append(_head_key(lines))
+    return _alike(keys)
+
+
+def _alike(keys: list[str]) -> set[int]:
+    out = set()
+    for n, k in enumerate(keys):
+        if 4 <= len(k) <= 60 and any(
+                0 <= m < len(keys) and m != n and abs(len(keys[m]) - len(k)) < 0.5 * len(k)
+                and SequenceMatcher(None, k, keys[m]).ratio() >= 0.7
+                for m in (n - 4, n - 2, n - 1)):    # the first one may be a chapter's title
+            out.add(n)
+    return out
+
+
+def _native_items(page, illustrations: bool, style: pdfpage.Style | None = None,
+                  head: bool = False) -> list[Item]:
     """Paragraphs with their type size (layout: indents, spacing, short
-    lines), and pictures, in reading order."""
-    entries = [(top, Item("text", t, round(size, 1)))
-               for t, size, top in layout.paragraphs(layout.native_lines(page))]
+    lines), and pictures, in reading order. style: the book's type, for the
+    pages that are no scans."""
+    if style is not None and not is_scan(page):
+        return _typeset_items(page, illustrations, style)
+    lines = layout.native_lines(page)
+    if head:                                          # running_rows
+        gone = {id(ln) for ln in layout.head_row(lines)}
+        lines = [ln for ln in lines if id(ln) not in gone]
+    scan = is_scan(page)
+    if scan:
+        lines = layout.drop_foot(lines)
+    entries = [(top, Item("text", t, round(size, 1), rough=scan))
+               for t, size, top in layout.paragraphs(lines)]
     if illustrations:
         words = text_rects([list(w[:4]) + [w[4], None] for w in page.get_text("words")])
         for top, pic in page_pictures(page, words):
@@ -235,6 +316,8 @@ def _ocr_items(page, text: str, boxes, illustrations: bool) -> list[Item]:
     return out
 
 
+_MOTTO = r"(?:LIBERT[ÉE]|[ÉE]GALIT[ÉE]|FRATERNIT[ÉE]|UNIT[ÉE]|INDIVISIBILIT[ÉE])"
+MOTTO = re.compile(rf"\W*{_MOTTO}(?:\W+(?:ET\W+)?{_MOTTO})*\W*")
 PAGE_NO = re.compile(r"[\d\s\-–—.|]+|(page|p\.)\s*\d+|[ivxlcdm]{1,6}\.?", re.I)
 
 
@@ -252,6 +335,12 @@ def _page_notes(items: list[Item], body: float | None) -> tuple[list[Item], list
         if it.size and it.size < body * layout.NOTE_SIZE:
             k = i
             continue
+        if k is not None and it.size and it.size < body * layout.NOTE_SIZE_NEXT:
+            m, below = layout.note_mark(it.text), layout.note_mark(items[k].text)
+            if m and below and m[0].isdigit() and below[0].isdigit() \
+                    and int(m[0]) + 1 == int(below[0]):
+                k = i
+                continue
         break
     if k is None:
         return items, []
@@ -270,6 +359,13 @@ def _page_notes(items: list[Item], body: float | None) -> tuple[list[Item], list
     return [it for i, it in enumerate(items) if i not in gone], notes
 
 
+def _stop_between(a: str, b: str, lex) -> bool:
+    from . import textfix
+    m, n = re.search(r"([^\W\d_]{2,})\.\s*$", a), re.match(r"[a-zà-ÿœæſ]{2,}", b)
+    return bool(m and n) and textfix.cut_at_stop(m.group(1).replace("ſ", "s"),
+                                                 n.group().replace("ſ", "s"), lex)
+
+
 def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
              info: dict | None = None) -> list[tuple]:
     """Blocks for bookformats: headings from the font sizes, running heads and
@@ -280,6 +376,7 @@ def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
     chapters found from the book's table of contents or the chapter titles
     (iak.structure); info gets "chapters", their number."""
     from . import structure
+    typeset = any(it.typeset for items in pages for it in items)
     # the table of contents, before the running heads go (its lines repeat them)
     toc_pages: set[int] = set()
     for n, items in enumerate(pages):
@@ -332,6 +429,7 @@ def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
     else:
         chapter_heads = set()
     first_seen: set[str] = set()
+    heads_at: dict[str, int] = {}
     blocks: list[list] = []
     n_notes = 0
     known = layout.words(it.text for items in pages for it in items if it.kind == "text") \
@@ -352,14 +450,27 @@ def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
             for it in items:
                 if it.kind == "text":
                     it.text = next(it_texts)
+        top = [it for it in items if it.kind == "text"][:2]
+        opening = next((it for it in items if it.kind in ("text", "li")), None)
         for it in items:
             if it.kind == "img":
                 blocks.append(["img", it.pic])
                 continue
             t = it.text
+            if it.kind in ("caption", "li"):
+                blocks.append([it.kind, t])
+                continue
             if it.ocr and _junk(t, lex):
                 continue
             title = body and it.size and it.size >= body * 1.2
+            if title and not it.typeset and any(it is x for x in top):
+                # a running head set large (« EPISTRE. »), read one way or another
+                key = norm(t)
+                old = next((k for k, n in heads_at.items() if 0 < n_page - n <= 6
+                            and SequenceMatcher(None, k, key).ratio() >= 0.8), None)
+                heads_at[old or key] = n_page
+                if old:
+                    continue
             if PAGE_NO.fullmatch(t) or (norm(t) in running and not title and not on_toc):
                 continue
             if norm(t) in chapter_heads and not title and not on_toc:
@@ -372,12 +483,22 @@ def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
             h2 = 1.35 if it.ocr else 1.2
             if it.ocr and (t[:1].islower() or re.search(r"[,;:]$", t)):
                 h2 = None
+            if it.rough and (not t[:1].isupper() or re.search(r"[a-zà-ÿ]-$|,$", t)
+                             or sum(c.isalpha() and c < "ɐ" for c in t) < 3):
+                h2 = None                        # « & comme », « G », « jus- »
             if body and it.size and it.size >= body * 1.6 and len(t) < 150 and h2:
                 kind = "h1"
             elif body and it.size and h2 and it.size >= body * h2 and len(t) < 200:
                 kind = "h2"
-            prev = next((b for b in reversed(blocks) if b[0] not in ("img", "note")), None)
-            if (kind == "p" and prev is not None and prev[0] == "p" and not on_toc
+            prev = next((b for b in reversed(blocks) if b[0] not in ("img", "note", "caption")), None)
+            # the paragraphs inside a typeset page are known: an entry of an index
+            # or of a list does not go on in the next one
+            inside = it.typeset and it is not opening
+            if (kind == "p" and not typeset and lex and prev is not None and prev[0] == "p"
+                    and not on_toc and _stop_between(prev[1], t, lex)):
+                prev[1] = prev[1].rstrip()[:-1] + t          # « Fran. » « çois »
+                continue
+            if (kind == "p" and not inside and prev is not None and prev[0] == "p" and not on_toc
                     and not _capitals(prev[1])
                     and layout.continues(layout.strip_calls(prev[1], lambda n: ""), t)):
                 prev[1] = join_lines(prev[1], t)     # continued over a page break
@@ -386,19 +507,16 @@ def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
         blocks += page_notes
     out = [tuple(b) for b in blocks]
     n_chapters = 0
-    if chapters:
+    numbered = structure.numbered(out) if chapters and typeset else None
+    if numbered:
+        out, n_chapters = numbered
+    elif chapters:
         out, n_chapters = structure.structure(out, toc, _lexicon())
+    # the mottoes heading official papers are set large, but head no section
+    out = [("p", b[1]) if b[0] == "h2" and MOTTO.fullmatch(b[1]) else b for b in out]
     if info is not None:
         info["chapters"] = n_chapters
     return out
-
-
-def is_scan(page) -> bool:
-    """A page that is the picture of a page (its text, if any, an OCR layer)."""
-    import pymupdf
-    area = page.rect.width * page.rect.height
-    return any((pymupdf.Rect(i["bbox"]) & page.rect).get_area() >= SCAN_COVER * area
-               for i in page.get_image_info())
 
 
 @dataclass
@@ -456,7 +574,7 @@ def _read_pages(pdf, numbers: list[int], reader: PageReader, illustrations: bool
         readings[i] = r
         k = reader.dpi / 72
         layers[i] = [[w[0] * k, w[1] * k, w[2] * k, w[3] * k, w[4]]
-                     for w in page.get_text("words")]
+                     for w in wordlayer.text_and_words(page)[1]]
         if reader.focus_client is not None:
             pngs[i] = png
     if errors and not readings:
@@ -579,11 +697,20 @@ def library_document(lib, doc_id: int, illustrations: bool = True, progress=None
     pages, counts = [], {"pages": 0, "illustrations": 0, "ocr_pages": 0}
     with pymupdf.open(path) as pdf:
         readings = {}
+        style = pdfpage.book_style(pdf, is_scan)
+        heads = running_rows(pdf) if reader is None else set()
         if reader is not None:
             scans = [i for i, page in enumerate(pdf, 1)
                      if is_scan(page) and not (by_page.get(i) and by_page[i]["edited"])]
             readings = _read_pages(pdf, scans, reader, illustrations, progress, cancelled,
                                    log if log is not None else [], counts)
+            keys = [""] * (len(pdf) + 1)
+            for n, r in readings.items():
+                keys[n] = _head_key(layout._lines(r.text, r.boxes) or []) if r.boxes else ""
+            for n in _alike(keys):
+                readings[n].paras = [Item("text", t, size, ocr=True) for t, size in
+                                     layout.ocr_paragraphs(readings[n].text, readings[n].boxes,
+                                                           head=True)]
         for i, page in enumerate(pdf, 1):
             if cancelled and cancelled():
                 raise FullTextError("cancelled")
@@ -598,7 +725,7 @@ def library_document(lib, doc_id: int, illustrations: bool = True, progress=None
                 items = _ocr_items(page, u["text"], boxes, illustrations)
                 counts["ocr_pages"] += 1
             else:
-                items = _native_items(page, illustrations)
+                items = _native_items(page, illustrations, style, i - 1 in heads)
             counts["illustrations"] += sum(1 for it in items if it.kind == "img")
             pages.append(items)
         if progress:                             # every page read: the file is written next
@@ -609,6 +736,25 @@ def library_document(lib, doc_id: int, illustrations: bool = True, progress=None
     blocks = assemble(pages, notes, info=counts)
     counts["notes"] = sum(1 for k, _ in blocks if k == "note")
     return title, blocks, counts
+
+
+def pdf_blocks(path: Path, page_texts: dict[int, str] | None = None,
+               illustrations: bool = True) -> list[tuple]:
+    """The blocks of a PDF outside the library (book translation). page_texts
+    {page number: text}: pages read by OCR or corrected, taken as they are."""
+    import pymupdf
+    page_texts = page_texts or {}
+    with pymupdf.open(path) as pdf:
+        style = pdfpage.book_style(pdf, is_scan)
+        heads = running_rows(pdf)
+        pages = []
+        for i, page in enumerate(pdf, 1):
+            if i in page_texts:
+                pages.append(_ocr_items(page, page_texts[i], [], False))
+            else:
+                # the picture of a scan without text is no illustration of the book
+                pages.append(_native_items(page, illustrations, style, i - 1 in heads))
+    return assemble(pages)
 
 
 # ---------------------------------------------------------------- EPUB pictures
@@ -743,7 +889,7 @@ class Finish:
                               self.modern)
 
 
-TEXT_KINDS = ("p", "h1", "h2", "li", "quote")
+TEXT_KINDS = ("p", "h1", "h2", "li", "quote", "caption")
 
 
 def finish_blocks(blocks: list[tuple], lang: str, finish: Finish) -> tuple[list[tuple], list]:

@@ -250,3 +250,28 @@ renderer.
   passages sent. Nothing the model writes is executed.
 - The database is backed up before deletions and schema upgrades; originals
   are never modified.
+
+## Typeset PDFs
+
+`iak/pdfpage.py` reads the pages that are no scans, for the full text and for
+the book translation (`fulltext.pdf_blocks`): drawings grouped in figures,
+kept as pictures with their labels; captions as blocks of their own
+(`caption`); hints for the paragraphs (columns, bullets, hanging indents).
+`structure.numbered` takes the headings from their numbers when a book has
+them. Translation jobs made before (no `reader` in job.json) keep the old
+reader, `book.pdf_paragraphs`, so that their cache is found again.
+
+## Old prints
+
+`iak/wordlayer.py` puts the spaces back in the text layers that draw each word
+by itself (Google Books), which PDF readers glue; `extract.glued` sends the
+layers still unusable to Tesseract. `textfix.old_ocr` mends the slips of such
+OCR, `modernise.old_letters` reads u/v, i/j and the abbreviated n and m of
+books before about 1650, `fulltext.running_rows` finds running heads the OCR
+read differently on each page, `layout.drop_foot` leaves out signatures and
+catchwords. Tests: `backend/tests/test_oldprint.py`.
+
+## Agent skill
+
+`skill/` holds a `SKILL.md` package made from the engine: see
+[skill/README.md](skill/README.md).
