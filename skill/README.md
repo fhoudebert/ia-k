@@ -11,6 +11,15 @@ PyMuPDF. The build adds the French word list (MIT), downloading it with
 `scripts/fetch_words.py` if `build/words/` lacks it; `--no-lexicon` leaves it
 out.
 
+## Agensi edition
+
+`python skill/build_skill.py --agensi` makes
+`dist/cited-document-answers-agensi.zip`. There each script runs alone, from a
+temporary file, and cannot read the rest of the package: `agensi/scripts/`
+holds four scripts whose lines `# @engine module: names` are replaced at build
+time by those functions of the engine. They share a small SQLite file. No
+modernisation there: its word list could not travel with a script.
+
 Tests: `pip install -r skill/requirements.txt`, then `python -m pytest backend/tests/test_skill.py` (they run the unzipped
 package).
 
