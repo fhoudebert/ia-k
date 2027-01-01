@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import itertools
 import re
+import unicodedata
 from collections import Counter
 
 WORD = re.compile(r"[^\W\d_]+")
@@ -126,11 +127,32 @@ def _s_form(word: str, counts: Counter, lexicon) -> str | None:
     return best
 
 
+def _flat(w: str) -> str:
+    if w.isascii():
+        return w
+    return "".join(c for c in unicodedata.normalize("NFD", w) if not unicodedata.combining(c))
+
+
+def old_words() -> set[str]:
+    """Old spellings of the word lists: « eftoit » is « estoit », whether or
+    not the spelling is modernised afterwards."""
+    from .dictionaries import verbes_oi, vocabulaire_17_18
+    keys = [*verbes_oi.ANCIEN_FRANCAIS, *vocabulaire_17_18.VOCABULAIRE_17_18]
+    return {k.lower() for k in keys if k.isalpha()}
+
+
 def long_s(texts: list[str], lexicon=frozenset()) -> tuple[list[str], list[dict]]:
+    # a long s the OCR did read is an s, there is nothing to weigh
+    n_read = sum(t.count("ſ") + t.count("ß") for t in texts)
+    texts = [t.replace("ſ", "s").replace("ß", "ss") for t in texts]
+    known = lexicon
+    if lexicon:                          # with the old spellings, and without accents
+        lexicon = {*lexicon, *old_words()}
+        lexicon |= {_flat(w) for w in lexicon if "s" in w and not w.isascii()}
     counts = Counter(w.lower() for t in texts for w in WORD.findall(t))
     mapping, log = {}, []
     for w, n in counts.items():
-        if len(w) < 2 or not ("f" in w or "ß" in w or "ſ" in w) or w in lexicon:
+        if len(w) < 2 or "f" not in w or w in (known or lexicon):
             continue
         s = _s_form(w, counts, lexicon)
         if not s:
@@ -152,10 +174,92 @@ def long_s(texts: list[str], lexicon=frozenset()) -> tuple[list[str], list[dict]
         target = mapping.get(tok.lower())
         if target is None:
             return tok
-        if "ß" in tok or "ſ" in tok:
-            return tok.replace("ß", "ss").replace("ſ", "s")
         return "".join("s" if c == "f" and t == "s" else c for c, t in zip(tok, target))
+    if n_read:
+        log.append({"word": "ſ", "new": "s", "kept": True, "why": "read as such",
+                    "kind": "long s", "n": n_read})
     return [WORD.sub(fix, t) for t in texts], sorted(log, key=lambda r: -r["n"])
+
+
+# ---------------------------------------------------------------- old OCR
+
+STOP_CUT = re.compile(r"([^\W\d_]{2,})[.] ?(?=([a-zà-ÿœæ]{2,}))")
+
+
+def cut_at_stop(a: str, b: str, lexicon) -> bool:
+    """« nombreu. ses »: a hyphen read as a full stop. Both ends are not
+    words while the whole is one."""
+    a, b = a.lower(), b.lower()
+    return a + b in lexicon and not (a in lexicon and b in lexicon)
+
+
+def old_ocr(texts: list[str], lexicon=frozenset()) -> tuple[list[str], list[dict]]:
+    """The slips of an OCR on an old print: hyphens read as full stops, a
+    small letter glued to a capital (« villageIroquois »), « & » without its
+    spaces, a compound with a space after its hyphen (« vingt- six »), and
+    two words of the book in one (« quinepouvoit »)."""
+    counts = Counter(w.lower() for t in texts for w in WORD.findall(t))
+    pairs = Counter()
+    for t in texts:
+        ws = [w.lower() for w in WORD.findall(t)]
+        pairs.update(zip(ws, ws[1:]))
+    done: dict[tuple, int] = Counter()
+
+    def stop(m):
+        if not cut_at_stop(m.group(1), m.group(2), lexicon):
+            return m.group(0)
+        done[(f"{m.group(1)}. {m.group(2)}", m.group(1) + m.group(2), "hyphen read as a stop")] += 1
+        return m.group(1)
+
+    def capital(m):
+        done[(m.group(0), f"{m.group(1)} {m.group(2)}", "capital inside a word")] += 1
+        return f"{m.group(1)} {m.group(2)}"
+
+    def best(w, depth=2):
+        """(score, parts): two or three words seen together in the book."""
+        out = None
+        for i in range(1, len(w)):
+            a, b = w[:i], w[i:]
+            if counts[a] < 4 or (len(a) == 1 and a not in "aày"):
+                continue
+            if counts[b] >= 4 and len(b) > 1 and pairs[(a, b)] >= 1 and b in lexicon:
+                cand = (pairs[(a, b)] * 10 + min(len(a), len(b)), [a, b])
+            elif depth > 1 and len(b) > 3:
+                rest = best(b, depth - 1)
+                if not rest or not pairs[(a, rest[1][0])]:
+                    continue
+                cand = (min(rest[0], pairs[(a, rest[1][0])] * 10), [a, *rest[1]])
+            else:
+                continue
+            if out is None or cand[0] > out[0]:
+                out = cand
+        return out
+
+    def glued(m):
+        w = m.group(0)
+        if len(w) < 6 or not w.islower() or w in lexicon or counts[w] > 2 \
+                or _flat(w) in flat or not lexicon \
+                or re.search(r"[ae]ns$", w) and _flat(w[:-1] + "ts") in flat:
+            return w
+        got = best(w)
+        if not got:
+            return w
+        new = " ".join(got[1])
+        done[(w, new, "glued words of the book")] += 1
+        return new
+    flat = {_flat(w) for w in lexicon} | {_flat(w) for w in old_words()} if lexicon else set()
+    out = []
+    for t in texts:
+        if lexicon:
+            t = STOP_CUT.sub(stop, t)
+        t = re.sub(r"([a-zà-ÿœæ]{2,})([A-ZÀ-Þ][a-zà-ÿœæ]+)", capital, t)
+        t = re.sub(r"(?<=\w)&(?!\w+;)|&(?=[^\W\d_]{2,}(?!;)\b)",
+                   lambda m: " & ", t)
+        t = re.sub(r" {2,}", " ", re.sub(r"(?<=[,;])&", " &", t))
+        t = re.sub(r"(?<=[a-zà-ÿ])- (?=(?!ou\b|et\b|and\b|or\b)[a-zà-ÿ]{2,})", "-", t)
+        out.append(WORD.sub(glued, t))
+    return out, [{"word": a, "new": b, "kept": True, "why": why, "kind": "old OCR", "n": n}
+                 for (a, b, why), n in done.most_common()]
 
 
 # ---------------------------------------------------------------- cut and glued words
@@ -313,6 +417,8 @@ def finish(texts: list[str], typography: bool = True, old_print: bool = False,
     log: list[dict] = []
     if old_print:
         texts, more = long_s(texts, lexicon)
+        log += more
+        texts, more = old_ocr(texts, lexicon)
         log += more
     if cut_words:
         texts, more = words(texts, lexicon)

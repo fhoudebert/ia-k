@@ -261,6 +261,16 @@ kept as pictures with their labels; captions as blocks of their own
 them. Translation jobs made before (no `reader` in job.json) keep the old
 reader, `book.pdf_paragraphs`, so that their cache is found again.
 
+## Old prints
+
+`iak/wordlayer.py` puts the spaces back in the text layers that draw each word
+by itself (Google Books), which PDF readers glue; `extract.glued` sends the
+layers still unusable to Tesseract. `textfix.old_ocr` mends the slips of such
+OCR, `modernise.old_letters` reads u/v, i/j and the abbreviated n and m of
+books before about 1650, `fulltext.running_rows` finds running heads the OCR
+read differently on each page, `layout.drop_foot` leaves out signatures and
+catchwords. Tests: `backend/tests/test_oldprint.py`.
+
 ## Agent skill
 
 `skill/` holds a `SKILL.md` package made from the engine: see

@@ -53,8 +53,9 @@ def add(con, path, read):
             page = con.execute(
                 "INSERT INTO pages (doc, ord, label, text, source, conf) VALUES (?,?,?,?,?,?)",
                 (doc, n, u.label, u.text, u.source, u.ocr_conf)).lastrowid
+            # a word cut at a line end is indexed whole; the page keeps its text
             con.executemany("INSERT INTO passages (text, doc, page) VALUES (?,?,?)",
-                            [(p.text, doc, page) for p in split(u.text)])
+                            [(p.text, doc, page) for p in split(re.sub(r"(?<=[^\W\d_])-\n(?=[^\W\d_A-Z])", "", u.text))])
     empty = sum(not u.text.strip() for u in got.units)
     notes = got.meta.get("warnings", []) + ([f"{empty} page(s) without text"] if empty else [])
     print(f"imported   #{doc} {path.name}: {len(got.units)} pages or sections"

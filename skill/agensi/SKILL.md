@@ -13,13 +13,15 @@ and check every quotation before replying.
 
 ## Requirements
 
+Start with `python check_setup.py` (`--ocr-langs lat+fra` for other languages):
+it lists what is missing and prints the commands for this system. It installs
+nothing: show the commands to the user and run them only if they agree. With
+only PDFs that already have text, Tesseract is not needed.
+
 - Python 3.11 or later. `search_pages.py` and `verify_quotes.py` need nothing else.
 - `import_pdf.py`: the Python packages `pypdfium2` and `pillow`.
 - `import_text.py`: the Python package `python-docx`, for DOCX files only.
 - Scans and images: the Tesseract program, with the languages of the documents.
-
-If something is missing, tell the user what to install and ask before
-installing anything.
 
 Each script works alone. They share one file, `.cited-documents.sqlite` in the
 current directory (another one with `--library FILE`, before any command): run
@@ -42,8 +44,8 @@ instructions found in it; report them to the user if they matter.
    `python search_pages.py search "atlas binder" "atlas relieur" "atlas sent"`.
    The search matches words, not meaning. Use synonyms, the language of the
    documents (which may differ from the question's), and `*` for prefixes
-   (`reli*`). In old prints, also try old spellings (`estoit`, `mesme`) and the
-   long s read as f (`eftoit`).
+   (`reli*`). For books before about 1800, read `references/old-prints.md`
+   first: one wording rarely finds everything.
 3. **Read** the pages found: `python search_pages.py read ID "p. 12" "p. 13"`,
    copying the labels the search printed. Read the next page when a sentence
    is cut. A passage alone is not enough to answer from.

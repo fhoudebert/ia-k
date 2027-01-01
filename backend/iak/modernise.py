@@ -213,6 +213,156 @@ def propose_erent(counts, caps, lexicon) -> list[tuple]:
     return rows
 
 
+U_V = str.maketrans("uvij", "vuji")
+
+
+TILDE = {**{c: "a" for c in "ãāăä"}, **{c: "e" for c in "ẽēĕ"}, **{c: "o" for c in "õōŏ"},
+         **{c: "u" for c in "ũūŭ"}, **{c: "i" for c in "ĩīĭ"}}
+
+
+# short words read without the stroke over their vowel: only the sure ones
+SHORT_NASALS = {"quad", "grad", "teps", "bie", "quat", "sino", "come", "ayat", "viet", "nobre"}
+
+
+def _nasals(w: str) -> set[str]:
+    """« quãd », « cõme », « donnẽt » with the n or m the stroke over the
+    vowel stood for; also when the OCR lost the stroke (« quad », « donnet »)."""
+    marked = [i for i, c in enumerate(w) if c in TILDE]
+    plain = "".join(TILDE.get(c, c) for c in w)
+    places = marked or [i for i, c in enumerate(plain) if c in "aeiouy"
+                        and plain[i + 1:i + 2] not in tuple("aeiouynm")]
+    places += [] if marked else [i for i, c in enumerate(plain) if c in "aeo"
+                                 and plain[i + 1:i + 2] in ("m", "n")]
+    groups = [tuple(marked)] if marked else \
+        [(i,) for i in places] + list(itertools.combinations(places, 2))[:30]
+    out = set()
+    for group in groups:
+        cand = plain
+        for i in sorted(group, reverse=True):
+            cand = cand[:i + 1] + ("m" if cand[i + 1:i + 2] in tuple("mpb") and cand[i + 1:i + 2]
+                                   else "n") + cand[i + 1:]
+        out.add(cand)
+    return out
+
+
+def old_letters(texts: list[str], lexicon) -> tuple[list[str], list[dict]]:
+    """« vne », « auoit », « iour »: until about 1650, v at the head of a word
+    and u inside stood for both letters, i for j as well. Read as words of
+    the lexicon or as old spellings; nothing is done in a book that does not
+    print so."""
+    counts, caps = _counts(texts)
+    if not lexicon or sum(counts[w] for w in ("vne", "vn", "auoit", "auec", "ie", "iour", "auons",
+                                              "tousiours", "seruir")) < 5:
+        return texts, []
+    from .textfix import _flat, old_words
+    known = set(lexicon) | old_words()
+    flat = {_flat(w) for w in known}
+    # « portet », « autat »: five letters, when the whole form is in the book too
+    short = {w for w in counts if len(w) == 5 and any(counts.get(c, 0) >= 3 for c in _nasals(w))}
+    mapping, log = {}, []
+    for w, n in counts.items():
+        pos = [i for i, c in enumerate(w) if c in "uvij"]
+        if w in known or w in flat and not any(c in TILDE for c in w) or len(pos) > 6 or re.fullmatch(r"[ivxlc]+", w) \
+                or len(w) < 2 or _name(w, n, caps) and len(w) > 2:
+            continue
+        found = []
+        for k in range(1, min(3, len(pos)) + 1):
+            for combo in itertools.combinations(pos, k):
+                cand = list(w)
+                for i in combo:
+                    cand[i] = cand[i].translate(U_V)
+                cand = "".join(cand)
+                if cand in known:
+                    found.append((0, -counts.get(cand, 0), cand))
+                elif _flat(cand) in flat and w not in flat:
+                    found.append((1, -counts.get(cand, 0), cand))
+            if found:
+                break
+        nasal = not found and len(w) > 2 and (len(w) > 5 or w in SHORT_NASALS or w in short
+                                              or any(c in TILDE for c in w))
+        if nasal:
+            found = [(0, -counts.get(c, 0), c) for c in _nasals(w) if c in known]
+        if not found:
+            continue
+        found.sort()
+        sure = len(found) == 1 or found[0][:2] != found[1][:2]
+        log.append({"word": w, "new": found[0][2], "kept": sure, "n": n, "kind": "modern spelling",
+                    "why": ("n or m abbreviated" if nasal else "u for v, i for j")
+                    + ("" if sure else ": several readings")})
+        if sure:
+            mapping[w] = found[0][2]
+    for w, new in mapping.items():
+        mapping[w] = mapping.get(new, new)       # « auoiet » -> « auoient » -> « avoient »
+
+    def word(m):
+        new = mapping.get(m.group(0).lower())
+        return match_case(m.group(0), new) if new else m.group(0)
+    return [WORD.sub(word, t) for t in texts], log
+
+
+# several words of today have these letters, or none: the one meant
+MODERN = {
+    "nostre": "notre", "vostre": "votre", "nostres": "nôtres", "vostres": "vôtres",
+    "aprés": "après", "auprés": "auprès", "prés de": "près de", "costé": "côté",
+    "costez": "côtés", "coste": "côte", "costes": "côtes", "ay": "ai", "veuë": "vue",
+    "veue": "vue", "receut": "reçut", "fist": "fit", "fust": "fut", "nuict": "nuit",
+    "encor": "encore", "ilz": "ils", "lieuë": "lieue", "lieuës": "lieues", "hault": "haut",
+    "haulte": "haute", "haultes": "hautes", "aultre": "autre", "aultres": "autres",
+    "toutesfois": "toutefois", "escript": "écrit", "peult": "peut", "veult": "veut",
+    "fault": "faut", "feit": "fit", "feirent": "firent", "veoir": "voir", "noz": "nos",
+    "dedens": "dedans", "loing": "loin", "soubs": "sous", "soubz": "sous", "dessoubs": "dessous",
+    "droict": "droit", "endroict": "endroit", "mieulx": "mieux", "doulce": "douce", "croist": "croît", "tost": "tôt", "aussitost": "aussitôt",
+}
+
+
+def _variants(w: str) -> set[str]:
+    """Without the s no longer heard (« tantost », « coustume »), y for i at
+    the end, -oistre for -aître."""
+    out = {w}
+    out |= {v.replace("oistre", "aistre").replace("oist", "aist") for v in set(out)}
+    for v in set(out):
+        for m in re.finditer(r"(?<=[aeiouéèêyîôû])s(?=[tpqcmlndbfgr])", v):
+            out.add(v[:m.start()] + v[m.end():])
+    out |= {v[:-1] + "i" for v in set(out) if v.endswith("y") and len(v) > 2}
+    return out
+
+
+def propose_accents(counts, caps, lexicon) -> list[tuple]:
+    """« maniere » -> « manière », « toûjours », « coustume » -> « coutume »:
+    the word of the lexicon with these letters, when there is but one, or
+    one only with its accents on the same letters."""
+    rows: list[tuple] = []
+    if not lexicon:
+        return rows
+    from .textfix import _flat
+    forms: dict[str, list[str]] = {}
+    for w in lexicon:
+        forms.setdefault(_flat(w), []).append(w)
+
+    def marks(w):
+        return [i for i, c in enumerate(w) if _flat(c) != c]
+    for w, n in counts.items():
+        if len(w) < 3 or w in lexicon or w in MODERN or w[0] == "ç":
+            continue
+        found = forms.get(_flat(w), [])
+        if not found and len(w) > 3:
+            found = sorted({f for v in _variants(w) for f in forms.get(_flat(v), [])})
+        if not found:
+            continue
+        if caps.get(w, 0) >= n:
+            rows.append((w, found[0], False, "always with a capital: a name?"))
+            continue
+        if len(found) > 1:
+            same = [f for f in found if marks(f) == marks(w)] if marks(w) else \
+                [f for f in found if re.search(r"ères?$", f)]
+            found = same if len(same) == 1 else found
+        if len(found) == 1:
+            rows.append((w, found[0], True, "spelling of today"))
+        else:
+            rows.append((w, found[0], False, "several words: " + ", ".join(found[:4])))
+    return rows
+
+
 def propose_vocab(counts, texts, lexicon, vocab) -> list[tuple]:
     rows = []
     low = "\n".join(texts).lower().replace("’", "'")
@@ -249,12 +399,16 @@ def modernise(texts: list[str], lexicon=frozenset()) -> tuple[list[str], list[di
     """The paragraphs of a book in modern spelling, and the list of the
     changes and of the doubtful forms left."""
     vocab, verbs, ez_plurals, ants_plurals = _lists()
+    texts, letters = old_letters(texts, lexicon)
     counts, caps = _counts(texts)
-    rows = (propose_vocab(counts, texts, lexicon, vocab)
+    rows = ([(w, new, True, "spelling of today") for w, new in MODERN.items()
+             if counts.get(w.split()[0]) and w not in lexicon]
+            + propose_vocab(counts, texts, lexicon, vocab)
             + propose_oi(counts, caps, lexicon, verbs)
             + propose_ez(counts, caps, lexicon, ez_plurals)
             + propose_ants(counts, caps, lexicon, ants_plurals)
-            + propose_erent(counts, caps, lexicon))
+            + propose_erent(counts, caps, lexicon)
+            + propose_accents(counts, caps, lexicon))
     first = {}
     for r in rows:
         first.setdefault(r[0], r)                # the first list that knows a form decides
@@ -298,7 +452,7 @@ def modernise(texts: list[str], lexicon=frozenset()) -> tuple[list[str], list[di
         if phrase_re is not None:
             t = phrase_re.sub(phrase, t)
         out.append(WORD.sub(word, t))
-    log = []
+    log = list(letters)
     for old, new, ok, why in rows:
         n = done[old] if ok else counts.get(old, 0) or 1
         if ok and not n:

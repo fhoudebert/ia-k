@@ -29,14 +29,6 @@ def lexicon() -> frozenset:
     return frozenset()
 
 
-def old_forms() -> set:
-    """The old spellings of the word lists: « eftoit » must be recognised as
-    « estoit » before it can be modernised."""
-    from iak.dictionaries import verbes_oi, vocabulaire_17_18
-    keys = [*verbes_oi.ANCIEN_FRANCAIS, *vocabulaire_17_18.VOCABULAIRE_17_18]
-    return {k.lower() for k in keys if k.isalpha()}
-
-
 # ---------------------------------------------------------- modern spelling
 # A second index beside the library's own. The original text is never changed.
 
@@ -67,7 +59,7 @@ def make_modern(lib: Library, doc_id: int, long_s: bool) -> None:
     # each pass on the whole document: it is its own dictionary
     passes = [(textfix.words, words), (modernise.modernise, words)]
     if long_s:
-        passes.insert(0, (textfix.long_s, words | old_forms() if words else words))
+        passes[:0] = [(textfix.long_s, words), (textfix.old_ocr, words)]
     for step, known in passes:
         texts, changes = step(texts, known)
         log += changes

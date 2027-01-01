@@ -28,7 +28,7 @@ from pathlib import Path
 
 # @engine store: LIBRARY SCHEMA connect add
 # @engine chunk: TARGET OVERLAP MIN_TAIL Piece _cut_point split
-# @engine extract: MIN_NATIVE_CHARS OCR_DPI ExtractError Unit Extraction
+# @engine extract: MIN_NATIVE_CHARS OCR_DPI ExtractError Unit Extraction glued
 # @engine ocr: DEFAULT_LANGS OcrError OcrResult WINDOWS_DEFAULTS parse_tsv ocr_image_bytes
 
 
@@ -50,7 +50,7 @@ def _env(exe: str) -> None:
     return None
 
 
-# @engine pdfium: _ocr _native_text extract_pdf extract_image
+# @engine pdfium: _ocr _words_apart _native_text extract_pdf extract_image
 
 
 def main() -> int:

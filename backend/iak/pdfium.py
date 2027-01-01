@@ -5,10 +5,12 @@ serve the highlighting in the application).
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
 from . import ocr as tess
-from .extract import MIN_NATIVE_CHARS, OCR_DPI, Extraction, ExtractError, Options, Unit
+from .extract import (MIN_NATIVE_CHARS, OCR_DPI, Extraction, ExtractError, Options, Unit,
+                      glued)
 
 
 def _ocr(image, opts: Options) -> Unit:
@@ -18,9 +20,43 @@ def _ocr(image, opts: Options) -> Unit:
     return Unit(label="", locator={}, text=res.text, source="ocr", ocr_conf=res.conf)
 
 
+def _words_apart(page, textpage) -> str | None:
+    """The text of a scan whose layer draws each word by itself (Google
+    Books), which PDFium glues as others do: a space goes back where a new
+    word was drawn (as wordlayer.py does in the application)."""
+    import ctypes
+
+    import pypdfium2.raw as raw
+    width, height = page.get_size()
+    covers = (o.get_bounds() for o in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]))
+    if not any((r - x) * (t - b) >= 0.7 * width * height for x, b, r, t in covers):
+        return None
+    chars = []
+    for i in range(textpage.count_chars()):
+        obj = raw.FPDFText_GetTextObject(textpage, i)
+        chars.append((chr(raw.FPDFText_GetUnicode(textpage, i)),
+                      ctypes.cast(obj, ctypes.c_void_p).value))
+    drawn: dict = {}
+    for ch, obj in chars:
+        if obj:
+            drawn[obj] = drawn.get(obj, "") + ch
+    if len(drawn) < 20 or sum(" " in v or "\u00a0" in v for v in drawn.values()) > 0.05 * len(drawn) \
+            or sum(len(v.strip()) for v in drawn.values()) < 2 * len(drawn):
+        return None
+    out, last = "", None
+    for ch, obj in chars:
+        if obj and last and obj != last and not out[-1:].isspace() and out[-1:] not in "'’([\x02\ufffe" \
+                and ch not in ".,;:)]}»’'-" and not ch.isspace():
+            out += " "
+        out += ch
+        last = obj or last
+    # PDFium gives some line ends as spaces: « Egli- se » is a word cut there
+    return re.sub(r"(?<=[a-zà-ÿſ])- (?=[a-zà-ÿſ])", "-\n", out)
+
+
 def _native_text(page) -> str:
     textpage = page.get_textpage()
-    text = textpage.get_text_range()
+    text = _words_apart(page, textpage) or textpage.get_text_range()
     textpage.close()
     # PDFium marks a word cut at a line end and drops the break: join it
     text = text.replace("\ufffe", "").replace("\x02", "")
@@ -42,7 +78,7 @@ def extract_pdf(path: Path, opts: Options) -> Extraction:
         for i in range(len(doc)):
             page = doc[i]
             text = _native_text(page)
-            if len(text) >= MIN_NATIVE_CHARS or not opts.ocr:
+            if len(text) >= MIN_NATIVE_CHARS and not glued(text) or not opts.ocr:
                 unit = Unit(label="", locator={}, text=text)
             else:
                 try:

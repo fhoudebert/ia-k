@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from statistics import median
 
+from . import wordlayer
 from .book import _text_blocks
 from .book import join_lines as _join_lines
 
@@ -102,12 +103,22 @@ def _lines(text: str, boxes) -> list[dict] | None:
     return out
 
 
-def ocr_paragraphs(text: str, boxes) -> list[tuple[str, float | None]]:
+WATERMARK = re.compile(r"^\W*(?:Digiti[sz]ed\s+)?(?:by\s+)?G[o0]{2}g[l1]e\W*$|^\W*Digiti[sz]ed\s+by\b",
+                       re.I)
+
+
+def ocr_paragraphs(text: str, boxes, head: bool = False) -> list[tuple[str, float | None]]:
     """(paragraph, type size) of an OCR page: from the geometry of its lines
-    when the boxes follow the text, else Tesseract's paragraphs joined."""
+    when the boxes follow the text, else Tesseract's paragraphs joined.
+    head: the first row is a running head, left out."""
     lines = _lines(text, boxes)
     if not lines:
         return [(t, None) for t in text_paragraphs(text)]
+    lines = [ln for ln in lines if not WATERMARK.match(ln["text"])]
+    if head:
+        gone = {id(ln) for ln in head_row(lines)}
+        lines = [ln for ln in lines if id(ln) not in gone]
+    lines = drop_foot(lines)
     # the type size of a line from the height of its words (capitals and
     # descenders even out in the median)
     return [(t, round(h * 0.75, 0)) for t, h, _ in paragraphs(lines)]
@@ -118,7 +129,7 @@ def native_lines(page) -> list[dict]:
     "brk": the first line of a PyMuPDF block. Superscript marks (note calls)
     become superscript digits: atlas¹."""
     out = []
-    for b in page.get_text("dict").get("blocks", []):
+    for b in wordlayer.text_dict(page).get("blocks", []):
         if b.get("type") != 0:
             continue
         first = True
@@ -145,6 +156,35 @@ def native_lines(page) -> list[dict]:
                         "font": max(fonts, key=fonts.get), "bold": bold > 0})
             first = False
     return out
+
+
+def drop_foot(lines: list[dict]) -> list[dict]:
+    """The lines of an old print without the signature (« Bij ») and the
+    catchword (the first word of the next page) under the last one: a word
+    or two, far from the left margin, right under a full line."""
+    lines = list(lines)
+    for _ in range(3):
+        if len(lines) < 6:
+            break
+        last, others = lines[-1], lines[:-1]
+        left, right = min(ln["x0"] for ln in others), max(ln["x1"] for ln in others)
+        above = [ln for ln in others if ln["y1"] < last["y0"] + 0.5 * last["h"]]
+        if not above or len(last["text"]) > 14 or len(last["text"].split()) > 2 \
+                or last["x0"] < left + 0.3 * (right - left) \
+                or last["y0"] < max(ln["y0"] for ln in others) - 0.5 * last["h"] \
+                or last["y0"] - above[-1]["y1"] > 1.5 * last["h"] \
+                or above[-1]["x1"] < right - 0.12 * (right - left):
+            break
+        lines.pop()
+    return lines
+
+
+def head_row(lines: list[dict]) -> list[dict]:
+    """The lines of the first row of a page (running head, page number)."""
+    if len(lines) < 4:
+        return []
+    top = min(lines, key=lambda ln: ln["y0"])
+    return [ln for ln in lines if ln["y0"] < (top["y0"] + top["y1"]) / 2]
 
 
 def paragraphs(lines: list[dict]) -> list[tuple[str, float, float]]:

@@ -37,7 +37,7 @@ def run(package, tmp_path):
 def test_package(package):
     assert package["SKILL.md"].startswith("---\nname: cited-document-answers\n")
     scripts = {n: t for n, t in package.items() if n.endswith(".py")}
-    assert len(scripts) == 4
+    assert len(scripts) == 5
     for name, text in scripts.items():
         assert len(text.encode()) <= 20_000 and "@engine" not in text and "from iak" not in text
         for word in ("urllib.request", "socket", "http.client", "rmtree", "eval(", "exec("):
@@ -54,6 +54,7 @@ def test_import_search_read_verify(run, tmp_path):
     assert got.returncode == 0 and "#2 b.html" in got.stdout
     assert "duplicate" in run("import_text", "a.md").stdout
     assert run("import_text", "missing.txt").returncode == 1
+    assert json.loads(run("search_pages", "search", "binding").stdout)[0]["page"] == "One"
     hits = json.loads(run("search_pages", "search", "maps torn", "relieur").stdout)
     assert {h["page"] for h in hits} == {"Two", "Trois"}
     assert "brown calf" in run("search_pages", "read", "1", "One").stdout
@@ -77,3 +78,12 @@ def test_pdf(run, tmp_path):
     doc.save(tmp_path / "a.pdf")
     assert run("import_pdf", "a.pdf").returncode == 0
     assert "binder of Lyon" in run("search_pages", "read", "1", "p. 1").stdout
+
+
+def test_check_setup(run):
+    got = run("check_setup", "--ocr-langs", "xxx", "--json")
+    data = json.loads(got.stdout)
+    assert got.returncode == 1                       # no such language
+    checks = {c["name"]: c["ok"] for c in data["checks"]}
+    assert checks["Python 3.11 or later"] and checks["SQLite full-text search"]
+    assert data["commands"]

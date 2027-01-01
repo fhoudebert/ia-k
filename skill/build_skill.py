@@ -21,8 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skill"
 ENGINE = ("__init__", "chunk", "db", "extract", "library", "ocr", "pdfium", "search",
-          "textfix", "modernise", "dictionaries/__init__", "dictionaries/pluriels_ants",
-          "dictionaries/pluriels_ez", "dictionaries/verbes_oi",
+          "wordlayer", "textfix", "modernise", "dictionaries/__init__",
+          "dictionaries/pluriels_ants", "dictionaries/pluriels_ez", "dictionaries/verbes_oi",
           "dictionaries/vocabulaire_17_18")
 WORDS = ROOT / "build" / "words"
 LIMIT = 50 * 1024 * 1024
@@ -105,6 +105,7 @@ def build_agensi(target: Path = ROOT / "dist" / "cited-document-answers-agensi.z
         z.write(AGENSI / "SKILL.md", top + "SKILL.md")
         z.write(AGENSI / "examples" / "session.md", top + "examples/session.md")
         z.write(SKILL / "examples" / "letters.md", top + "examples/letters.md")
+        z.write(AGENSI / "references" / "old-prints.md", top + "references/old-prints.md")
         z.write(ROOT / "LICENSE", top + "LICENSE.txt")
         for script in sorted((AGENSI / "scripts").glob("*.py")):
             z.writestr(f"{top}scripts/{script.name}", standalone(script))
