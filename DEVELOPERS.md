@@ -250,3 +250,8 @@ renderer.
   passages sent. Nothing the model writes is executed.
 - The database is backed up before deletions and schema upgrades; originals
   are never modified.
+
+## Agent skill
+
+`skill/` holds a `SKILL.md` package made from the engine: see
+[skill/README.md](skill/README.md).

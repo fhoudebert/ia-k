@@ -1,0 +1,2 @@
+pymupdf>=1.24,<2   # AGPL-3.0, installed by the user, not bundled
+python-docx>=1.1
