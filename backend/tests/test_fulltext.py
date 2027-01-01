@@ -539,3 +539,18 @@ def test_scan_with_a_text_layer(tmp_path):
         assert lines and "l'atlas[^1]" in (fulltext.output_dir(lib, doc) / r["file"]).read_text()
         r = fulltext.convert(lib, doc, "md")                         # the library's text
         assert "read_pages" not in r
+
+
+def test_note_measured_too_big_and_mottoes():
+    I = fulltext.Item
+    items = [I("text", "Le corps du texte.", 11.8), I("text", "1. Première note.", 8.9),
+             I("text", "2. Courte note.", 10.5), I("text", "3. Dernière note.", 8.9)]
+    left, notes = fulltext._page_notes(items, 11.8)
+    assert [i.text for i in left] == ["Le corps du texte."]
+    assert [n[0] for n in notes] == ["1", "2", "3"]
+    # a numbered line of the text, not followed in number: it stays
+    left, notes = fulltext._page_notes(
+        [I("text", "7. Un article.", 10.5), I("text", "1. La note.", 8.9)], 11.8)
+    assert len(left) == 1 and len(notes) == 1
+    assert fulltext.MOTTO.fullmatch("LIBERTÉ — ÉGALITÉ")
+    assert not fulltext.MOTTO.fullmatch("La Liberté reconquise")

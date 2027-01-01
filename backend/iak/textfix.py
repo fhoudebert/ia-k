@@ -163,6 +163,8 @@ def long_s(texts: list[str], lexicon=frozenset()) -> tuple[list[str], list[dict]
 # endings a space often cuts from their word (« autre ment »), seldom words themselves
 SUFFIXES = {"ment", "mens", "ments", "ent", "ient", "oient", "rent", "oit", "tion", "tions",
             "ance", "ances", "ité", "eur", "eurs", "ture", "tures"}
+# a capitalised word starting with one of these is a surname (Delacroix, Dupont)
+PARTICLES = {"de", "du", "des", "le", "la", "les"}
 OPENERS = {"si", "et", "au", "aux", "en", "le", "la", "les", "de", "du", "des", "que", "quant",
            "or", "puis", "ce", "il", "ils", "on", "car", "mais", "à", "a", "ne", "se", "sur",
            "par", "pour"}
@@ -251,7 +253,8 @@ def words(texts: list[str], lexicon=frozenset()) -> tuple[list[str], list[dict]]
         if len(cand) != 1:
             return w
         parts = cand[0]
-        if w[:1].isupper() and parts[0].lower() not in OPENERS:
+        first = parts[0].lower()
+        if w[:1].isupper() and (first not in OPENERS or first in PARTICLES):
             return w                              # a name (« Pasque »)
         if re.search(r"[ae]ns$", lw) and (lw[:-1] + "ts") in lexicon:
             return w                              # an old plural (passans)
@@ -263,6 +266,40 @@ def words(texts: list[str], lexicon=frozenset()) -> tuple[list[str], list[dict]]
         return new
     texts = [WORD.sub(unglue, t) for t in texts]
     return texts, sorted(log.values(), key=lambda r: (not r["kept"], -r["n"]))
+
+
+# ---------------------------------------------------------------- centuries
+
+# a roman numeral from X on, as read before « siècle »: « xvIIe », and in poor
+# OCR « xvrn°® » (the strokes of III read as other letters, e as ° or ®)
+CENTURY = re.compile(r"(?<![\w-])([xX]{1,2})([iIvV]?[iIvVxXlrtnm1]{0,5})"
+                     r"(ème|e|[°º®]{1,3})?[°º®]{0,2}(?=[\s  ]+si[eè]cles?\b)")
+ROMAN_END = {"", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"}
+STROKES = {"i": 1, "l": 1, "1": 1, "r": 1, "t": 1, "n": 2, "m": 3}
+
+
+def _century(m):
+    tens, rest = m.group(1).upper(), m.group(2).lower()
+    if rest not in ROMAN_END:
+        # garbled: V, then at most three strokes
+        if not rest.startswith("v") or any(c not in STROKES for c in rest[1:]):
+            return m.group(0)
+        rest = "v" + "i" * min(3, sum(STROKES[c] for c in rest[1:]))
+    return tens + rest.upper() + ("e" if m.group(3) else "")
+
+
+def centuries(texts: list[str]) -> tuple[list[str], list[dict]]:
+    """Roman numerals of centuries in capitals: « xvIIe siècle » -> « XVIIe »."""
+    done: Counter = Counter()
+
+    def fix(m):
+        new = _century(m)
+        if new != m.group(0):
+            done[(m.group(0), new)] += 1
+        return new
+    texts = [CENTURY.sub(fix, t) for t in texts]
+    return texts, [{"word": old, "new": new, "kept": True, "why": "roman numeral of a century",
+                    "kind": "century", "n": n} for (old, new), n in done.items()]
 
 
 # ---------------------------------------------------------------- all
@@ -285,6 +322,8 @@ def finish(texts: list[str], typography: bool = True, old_print: bool = False,
         texts, more = modernise(texts, lexicon)
         log += more
     if typography:
+        texts, more = centuries(texts)
+        log += more
         new = [typo(t) for t in texts]
         n = sum(a != b for a, b in zip(texts, new))
         if n:

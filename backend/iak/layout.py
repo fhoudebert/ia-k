@@ -33,6 +33,9 @@ SUPER = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
 MISREAD = {"1": "[!ı|'’]", "2": "[?]", "3": "[»]"}
 MISREAD_LETTER = {"1": "il", "2": "z"}
 NOTE_SIZE = 0.88          # notes are in a type at most this size of the body's
+# a short line is often measured too big: accepted up to this size when its
+# number comes just before the note under it
+NOTE_SIZE_NEXT = 0.93
 OCR_SIZE_STEP = 0.25      # a change of type between two OCR lines: their heights this far apart
 # marks of note calls inside paragraphs (private use characters: never in a text)
 CALL_OPEN, CALL_CLOSE = "", ""

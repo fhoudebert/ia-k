@@ -74,3 +74,18 @@ def test_finish_modern():
     out, log = textfix.finish(["Il estoit là ..."], typography=True, modern=True)
     assert out == ["Il était là…"]
     assert any(r["kind"] == "modern spelling" for r in log)
+
+
+def test_centuries():
+    texts = ["au xvIIe siècle et au xIxe siècle", "du xvrn°® siècle, du xvtn® siècle",
+             "les XVIIIe et XIXe siècles", "le grand siècle, un xylophone siècle"]
+    out, log = textfix.centuries(texts)
+    assert out == ["au XVIIe siècle et au XIXe siècle", "du XVIIIe siècle, du XVIIIe siècle",
+                   texts[2], texts[3]]
+    assert sum(c["n"] for c in log) == 4
+
+
+def test_surnames_are_not_split():
+    texts = ["le nom de la croix de bois"] * 6 + ["M. Delacroix vint."]
+    out, _ = textfix.words(texts)
+    assert out[-1] == "M. Delacroix vint."

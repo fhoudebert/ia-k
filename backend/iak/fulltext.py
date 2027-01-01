@@ -235,6 +235,8 @@ def _ocr_items(page, text: str, boxes, illustrations: bool) -> list[Item]:
     return out
 
 
+_MOTTO = r"(?:LIBERT[ÉE]|[ÉE]GALIT[ÉE]|FRATERNIT[ÉE]|UNIT[ÉE]|INDIVISIBILIT[ÉE])"
+MOTTO = re.compile(rf"\W*{_MOTTO}(?:\W+(?:ET\W+)?{_MOTTO})*\W*")
 PAGE_NO = re.compile(r"[\d\s\-–—.|]+|(page|p\.)\s*\d+|[ivxlcdm]{1,6}\.?", re.I)
 
 
@@ -252,6 +254,12 @@ def _page_notes(items: list[Item], body: float | None) -> tuple[list[Item], list
         if it.size and it.size < body * layout.NOTE_SIZE:
             k = i
             continue
+        if k is not None and it.size and it.size < body * layout.NOTE_SIZE_NEXT:
+            m, below = layout.note_mark(it.text), layout.note_mark(items[k].text)
+            if m and below and m[0].isdigit() and below[0].isdigit() \
+                    and int(m[0]) + 1 == int(below[0]):
+                k = i
+                continue
         break
     if k is None:
         return items, []
@@ -388,6 +396,8 @@ def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
     n_chapters = 0
     if chapters:
         out, n_chapters = structure.structure(out, toc, _lexicon())
+    # the mottoes heading official papers are set large, but head no section
+    out = [("p", b[1]) if b[0] == "h2" and MOTTO.fullmatch(b[1]) else b for b in out]
     if info is not None:
         info["chapters"] = n_chapters
     return out
