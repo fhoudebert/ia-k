@@ -18,13 +18,18 @@ from __future__ import annotations
 import base64
 import html
 import io
+import re
 import time
 import uuid
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from xml.etree import ElementTree
 
 from .layout import CALL, split_calls, strip_calls
+
+# characters XML refuses: one of them, and a reader stops showing the chapter
+ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 FORMATS = ("pdf", "epub", "html", "docx", "rtf", "md", "txt")
 EXT = {f: "." + f for f in FORMATS}
@@ -40,6 +45,7 @@ pre { white-space: pre-wrap; font-family: monospace; font-size: .85em; }
 li { margin-bottom: .2em; }
 figure { margin: .8em 0; text-align: center; }
 figure img { max-width: 100%; height: auto; }
+p.caption { text-indent: 0; font-size: .85em; margin: 0 0 1.2em; }
 a.noteref { text-decoration: none; }
 .notes { margin-top: 1.5em; border-top: 1px solid #999; padding-top: .4em; font-size: .85em; }
 .note p, p.note { text-indent: 0; margin: 0 0 .3em; }
@@ -143,6 +149,8 @@ def html_body(blocks: list[tuple], src=None, width=None, links: bool = True,
             out.append(f"<{kind}>{inl(text)}</{kind}>")
         elif kind == "li":
             out.append(f"<li>{inl(text)}</li>")
+        elif kind == "caption":
+            out.append(f'<p class="caption">{inl(text)}</p>')
         elif kind == "quote":
             out.append(f"<blockquote><p>{inl(text)}</p></blockquote>")
         elif kind == "code":
@@ -247,6 +255,13 @@ def write_epub(blocks, title: str, lang: str, out: Path) -> None:
     ncx = (f'<?xml version="1.0" encoding="utf-8"?>\n<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" '
            f'version="2005-1"><head><meta name="dtb:uid" content="{book_id}"/></head>'
            f"<docTitle><text>{_esc(title)}</text></docTitle><navMap>\n{points}\n</navMap></ncx>\n")
+    # never an EPUB with a chapter that readers refuse
+    pages = [(f"c{i}.xhtml", xhtml(i, ch)) for i, ch in enumerate(chapters, 1)]
+    for name, data in [("content.opf", opf), ("nav.xhtml", nav), ("toc.ncx", ncx), *pages]:
+        try:
+            ElementTree.fromstring(data.encode("utf-8"))
+        except ElementTree.ParseError as exc:
+            raise ValueError(f"EPUB not written, {name} is not valid: {exc}") from exc
     tmp = out.with_name(out.name + ".part")
     with zipfile.ZipFile(tmp, "w") as z:
         z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
@@ -259,8 +274,8 @@ def write_epub(blocks, title: str, lang: str, out: Path) -> None:
         for name, data in (("content.opf", opf), ("nav.xhtml", nav), ("toc.ncx", ncx),
                            ("style.css", CSS)):
             z.writestr(f"OEBPS/{name}", data, compress_type=zipfile.ZIP_DEFLATED)
-        for i, ch in enumerate(chapters, 1):
-            z.writestr(f"OEBPS/c{i}.xhtml", xhtml(i, ch), compress_type=zipfile.ZIP_DEFLATED)
+        for name, data in pages:
+            z.writestr(f"OEBPS/{name}", data, compress_type=zipfile.ZIP_DEFLATED)
         for p in pictures(blocks):                 # already compressed
             z.writestr(f"OEBPS/{names[id(p)]}", p.data, compress_type=zipfile.ZIP_STORED)
     tmp.replace(out)
@@ -637,7 +652,24 @@ def write_gutenberg(blocks, title: str, lang: str, out: Path) -> None:
     tmp.replace(out)
 
 
+def clean(blocks) -> list[tuple]:
+    """The blocks without the characters no format accepts (texts of a PDF
+    whose fonts say nothing of their characters)."""
+    out = []
+    for kind, v in blocks:
+        if kind == "note":
+            v = (v[0], ILLEGAL.sub("", v[1]))
+        elif isinstance(v, str):
+            new = ILLEGAL.sub("", v)
+            if not new.strip() and v.strip():
+                continue                              # nothing else in it
+            v = new
+        out.append((kind, v))
+    return out
+
+
 def write(blocks, fmt: str, title: str, lang: str, out: Path) -> None:
+    blocks, title = clean(blocks), ILLEGAL.sub("", title)
     out.parent.mkdir(parents=True, exist_ok=True)
     if fmt == "pdf":
         write_pdf(blocks, title, lang, out)

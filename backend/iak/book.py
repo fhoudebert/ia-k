@@ -1039,6 +1039,9 @@ class Para:
         self.text = text
         self.prefix = prefix      # Markdown: "# ", "- ", "> "...
         self.out: str | None = None
+        self.pic = None           # img: the picture
+        self.number = 0           # note: its number
+        self.calls: list[int] = []     # the notes its text calls
 
     def segment(self) -> Segment:
         def setter(value):
@@ -1177,6 +1180,41 @@ def _group_markdown_lists(paras: list[Para]) -> list[str]:
     return out
 
 
+def typeset_paragraphs(path: Path, page_texts: dict[int, str] | None = None) -> list[Para]:
+    """Paragraphs, figures, captions and notes of a PDF, read as for its
+    full text (iak.fulltext): one reader for both. The note calls go through
+    the translation as « [3] »."""
+    from . import fulltext, layout
+    paras = []
+    for kind, v in fulltext.pdf_blocks(path, page_texts):
+        if kind == "img":
+            para = Para("img", "")
+            para.pic = v
+        elif kind == "note":
+            para = Para("note", layout.strip_calls(v[1]))
+            para.number = v[0]
+        else:
+            para = Para(kind, layout.strip_calls(v))
+            para.calls = [int(n) for n in layout.CALL.findall(v)]
+        paras.append(para)
+    if not any(p.text.strip() for p in paras):
+        raise BookError("no text in this PDF (scanned?): import it into the library, "
+                        "where OCR reads it, and translate it from there")
+    return paras
+
+
+def _calls_back(text: str, calls: list[int]) -> str:
+    """The note calls of a translated paragraph; one the model lost goes to
+    the end, so that its note stays linked."""
+    from . import layout
+    for n in calls:
+        if f"[{n}]" in text:
+            text = text.replace(f"[{n}]", layout.call(n), 1)
+        else:
+            text += layout.call(n)
+    return text
+
+
 class FlatBook:
     """A book read as a flat text (PDF, scan, TXT, Markdown), written in any
     of bookformats.FORMATS (by default PDF for a PDF, the same for the
@@ -1196,7 +1234,13 @@ class FlatBook:
         for p in self.paras:
             text = p.out if p.out is not None else p.text
             prefix = p.prefix.strip()
-            if p.kind == "code":
+            if p.kind == "img":
+                out.append(("img", p.pic))
+            elif p.kind == "note":
+                out.append(("note", (p.number, text)))
+            elif p.kind in ("caption", "li") or p.calls:
+                out.append((p.kind, _calls_back(text, p.calls)))
+            elif p.kind == "code":
                 out.append(("code", text))
             elif p.kind in ("h1", "h2"):
                 out.append((p.kind, text))
@@ -1277,7 +1321,10 @@ class DocxBook:
 
 
 def open_book(path: Path | None, kind: str, tgt: str, max_chars: int,
-              page_texts: dict[int, str] | None = None, n_pages: int = 0, name: str = ""):
+              page_texts: dict[int, str] | None = None, n_pages: int = 0, name: str = "",
+              reader: int = 2):
+    """reader: 1 for a PDF job made before the figures were kept: its
+    translations are found again only with the paragraphs of that time."""
     name = name or (path.name if path else "book")
     if kind == "epub":
         return EpubBook(path, tgt, max_chars)
@@ -1285,6 +1332,8 @@ def open_book(path: Path | None, kind: str, tgt: str, max_chars: int,
         return HtmlBook(path, tgt, max_chars)
     if kind == "docx":
         return DocxBook(path, max_chars)
+    if kind == "pdf" and reader >= 2:
+        return FlatBook(kind, typeset_paragraphs(path, page_texts), name, max_chars, tgt)
     if kind in ("pdf", "units"):
         return FlatBook(kind, pdf_paragraphs(path if kind == "pdf" else None, page_texts,
                                              n_pages), name, max_chars, tgt)
@@ -1432,7 +1481,7 @@ def run_job(job: Job, translator: translate.Translator, should_pause) -> str:
     cap = max(600, int((client.n_ctx * 0.85 - 400) / 1.3))
     max_chars = max(300, min(int(d.get("max_chars") or DEFAULT_MAX_CHARS), cap))
     book = open_book(source, kind, d["tgt"], max_chars, page_texts, d.get("pages", 0),
-                     d.get("name", ""))
+                     d.get("name", ""), d.get("reader", 1))
     src = d.get("src") or "auto"
     if src == "auto":
         src = translate.detect_language(book_sample(book))
@@ -1582,7 +1631,7 @@ def prepare(library: Path, settings: dict) -> Job:
     folder = Path(library) / "books" / job_id_for(settings)
     folder.mkdir(parents=True, exist_ok=True)
     job = Job(folder)
-    job.save(**settings, created=job.data.get("created") or time.time(), status="queued",
+    job.save(**settings, reader=2, created=job.data.get("created") or time.time(), status="queued",
              error="")
     return job
 
@@ -1598,7 +1647,8 @@ def render(job: Job, fmt: str, out: Path) -> Path:
         raise BookError(f"the book is no longer there: {source}")
     page_texts = {int(k): v for k, v in (d.get("page_texts") or {}).items()}
     book = open_book(source, kind, d["tgt"], int(d.get("block_chars") or DEFAULT_MAX_CHARS),
-                     page_texts, d.get("pages", 0), d.get("name", ""))
+                     page_texts, d.get("pages", 0), d.get("name", ""),
+                     d.get("reader", 1))
     cache = Cache(job.folder / "cache.jsonl")
     try:
         engine = Engine(None, cache, d.get("src") or "", d["tgt"], int(d.get("passes") or 2),
@@ -1665,7 +1715,7 @@ class Books:
             if job.data.get("status") in ACTIVE:
                 raise BookError("this book is already being translated into this language")
             created = job.data.get("created") or time.time()
-            job.save(**settings, created=created, status="queued", error="")
+            job.save(**settings, reader=2, created=created, status="queued", error="")
             self._jobs[job_id] = job
             self._queue.append(job_id)
             self._cond.notify_all()

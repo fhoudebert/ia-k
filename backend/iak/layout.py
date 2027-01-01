@@ -21,7 +21,8 @@ from __future__ import annotations
 import re
 from statistics import median
 
-from .book import _text_blocks, join_lines
+from .book import _text_blocks
+from .book import join_lines as _join_lines
 
 END = re.compile(r"[.!?:;»\"”)\]…]$")
 GOES_ON = re.compile(r"[a-zà-ÿœæ,\-]$")
@@ -49,6 +50,16 @@ CALL = re.compile(f"{CALL_OPEN}(\\d+){CALL_CLOSE}")
 
 
 # ---------------------------------------------------------------- paragraphs
+
+def join_lines(a: str, b: str) -> str:
+    """Join two lines: a hyphenation goes, the hyphen of a compound stays
+    without a space (« Mid- » + « Holocene », « 2500- » + « year »)."""
+    if len(a) > 1 and a[-2].isalnum() and b and (
+            a[-1] in "–/" and b[0].isalpha()
+            or a[-1] == "-" and (a[-2].isdigit() or b[0].isupper()) and b[0].isalnum()):
+        return a + b
+    return _join_lines(a, b)
+
 
 def continues(prev: str, nxt: str) -> bool:
     """Does the paragraph prev go on in nxt (a cut Tesseract or a page made)?"""
@@ -112,21 +123,26 @@ def native_lines(page) -> list[dict]:
             continue
         first = True
         for line in b.get("lines", []):
-            parts, sizes = [], {}
+            parts, sizes, fonts, bold = [], {}, {}, 0
             for sp in line.get("spans", []):
                 t = sp.get("text", "")
                 if sp.get("flags", 0) & 1 and re.fullmatch(r"\s*\d{1,3}\s*", t):
                     t = t.strip().translate(SUPER)
                 elif t.strip():
                     sz = round(sp.get("size", 0), 1)
-                    sizes[sz] = sizes.get(sz, 0) + len(t.strip())
+                    n = len(t.strip())
+                    sizes[sz] = sizes.get(sz, 0) + n
+                    font = sp.get("font", "")
+                    fonts[font] = fonts.get(font, 0) + n
+                    bold += n if sp.get("flags", 0) & 16 or "Bold" in font else -n
                 parts.append(t)
             text = re.sub(r"\s+", " ", "".join(parts)).strip()
             if not text or not sizes:
                 continue
             x0, y0, x1, y1 = line["bbox"]
             out.append({"text": text, "x0": x0, "y0": y0, "x1": x1, "y1": y1,
-                        "h": max(sizes, key=sizes.get), "brk": first})
+                        "h": max(sizes, key=sizes.get), "brk": first,
+                        "font": max(fonts, key=fonts.get), "bold": bold > 0})
             first = False
     return out
 
@@ -151,6 +167,12 @@ def paragraphs(lines: list[dict]) -> list[tuple[str, float, float]]:
         right = max(x["x1"] for x in near)
         h = max(ln["h"], prev["h"])
         new = False
+        if ln.get("new") or ln.get("cont"):                          # known (iak.pdfpage)
+            if ln.get("new"):
+                paras.append([ln])
+            else:
+                paras[-1].append(ln)
+            continue
         # another type size (a line of a word or two has no reliable height;
         # the heights of OCR words vary with ascenders and descenders)
         few = min(len(ln["text"].split()), len(prev["text"].split())) < 3

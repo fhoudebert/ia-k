@@ -23,8 +23,9 @@ from pathlib import Path
 
 import numpy as np
 
-from . import bookformats, layout, ocr
-from .book import BookError, join_lines
+from . import bookformats, layout, ocr, pdfpage
+from .book import BookError
+from .layout import join_lines
 
 GRID = 60                     # cells across a page for the illustration search
 MIN_AREA = 0.012              # an illustration covers at least this share of the page
@@ -153,6 +154,7 @@ class Item:
     pic: bookformats.Picture | None = None
     ocr: bool = False          # its size from OCR word heights (rough)
     level: str | None = None   # h1, h2 or p decided by iak.structure
+    typeset: bool = False      # from a page that is no scan (iak.pdfpage)
 
 
 def _crop(page, rect_pt) -> bookformats.Picture:
@@ -193,9 +195,45 @@ def page_pictures(page, word_rects_pt) -> list[tuple[float, bookformats.Picture]
     return sorted(out, key=lambda t: t[0])
 
 
-def _native_items(page, illustrations: bool) -> list[Item]:
+def _typeset_items(page, illustrations: bool, style: pdfpage.Style) -> list[Item]:
+    """A page that is no scan: paragraphs, and its figures with their labels
+    as pictures followed by their captions (iak.pdfpage)."""
+    got = pdfpage.read(page, style)
+    texts = []
+    for t, size, top in layout.paragraphs(got.lines):
+        it = Item("text", t, round(size, 1), typeset=True)
+        if pdfpage.BULLET.match(t):
+            it.text, it.kind = pdfpage.BULLET.sub("", t), "li"
+            if not it.text:
+                continue
+        texts.append((top, it))
+    groups = []
+    for f in got.figures:
+        group = []
+        if f.rect and illustrations:
+            group.append(Item("img", pic=_crop(page, f.rect)))
+        if f.caption:
+            group.append(Item("caption", f.caption))
+        groups.append((f.top, group))
+    if illustrations and not any(f.rect for f in got.figures):
+        words = text_rects([list(w[:4]) + [w[4], None] for w in page.get_text("words")])
+        groups += [(top, [Item("img", pic=pic)]) for top, pic in page_pictures(page, words)]
+    if not got.columns:
+        entries = [(top, [it]) for top, it in texts] + groups
+        entries.sort(key=lambda e: e[0])
+        return [it for _, g in entries for it in g]
+    # in columns the text keeps the order of the file: figures before or after it
+    half = page.rect.height * 0.45
+    return ([it for top, g in groups if top < half for it in g] + [it for _, it in texts]
+            + [it for top, g in groups if top >= half for it in g])
+
+
+def _native_items(page, illustrations: bool, style: pdfpage.Style | None = None) -> list[Item]:
     """Paragraphs with their type size (layout: indents, spacing, short
-    lines), and pictures, in reading order."""
+    lines), and pictures, in reading order. style: the book's type, for the
+    pages that are no scans."""
+    if style is not None and not is_scan(page):
+        return _typeset_items(page, illustrations, style)
     entries = [(top, Item("text", t, round(size, 1)))
                for t, size, top in layout.paragraphs(layout.native_lines(page))]
     if illustrations:
@@ -288,6 +326,7 @@ def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
     chapters found from the book's table of contents or the chapter titles
     (iak.structure); info gets "chapters", their number."""
     from . import structure
+    typeset = any(it.typeset for items in pages for it in items)
     # the table of contents, before the running heads go (its lines repeat them)
     toc_pages: set[int] = set()
     for n, items in enumerate(pages):
@@ -360,11 +399,15 @@ def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
             for it in items:
                 if it.kind == "text":
                     it.text = next(it_texts)
+        opening = next((it for it in items if it.kind in ("text", "li")), None)
         for it in items:
             if it.kind == "img":
                 blocks.append(["img", it.pic])
                 continue
             t = it.text
+            if it.kind in ("caption", "li"):
+                blocks.append([it.kind, t])
+                continue
             if it.ocr and _junk(t, lex):
                 continue
             title = body and it.size and it.size >= body * 1.2
@@ -384,8 +427,11 @@ def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
                 kind = "h1"
             elif body and it.size and h2 and it.size >= body * h2 and len(t) < 200:
                 kind = "h2"
-            prev = next((b for b in reversed(blocks) if b[0] not in ("img", "note")), None)
-            if (kind == "p" and prev is not None and prev[0] == "p" and not on_toc
+            prev = next((b for b in reversed(blocks) if b[0] not in ("img", "note", "caption")), None)
+            # the paragraphs inside a typeset page are known: an entry of an index
+            # or of a list does not go on in the next one
+            inside = it.typeset and it is not opening
+            if (kind == "p" and not inside and prev is not None and prev[0] == "p" and not on_toc
                     and not _capitals(prev[1])
                     and layout.continues(layout.strip_calls(prev[1], lambda n: ""), t)):
                 prev[1] = join_lines(prev[1], t)     # continued over a page break
@@ -394,7 +440,10 @@ def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
         blocks += page_notes
     out = [tuple(b) for b in blocks]
     n_chapters = 0
-    if chapters:
+    numbered = structure.numbered(out) if chapters and typeset else None
+    if numbered:
+        out, n_chapters = numbered
+    elif chapters:
         out, n_chapters = structure.structure(out, toc, _lexicon())
     # the mottoes heading official papers are set large, but head no section
     out = [("p", b[1]) if b[0] == "h2" and MOTTO.fullmatch(b[1]) else b for b in out]
@@ -589,6 +638,7 @@ def library_document(lib, doc_id: int, illustrations: bool = True, progress=None
     pages, counts = [], {"pages": 0, "illustrations": 0, "ocr_pages": 0}
     with pymupdf.open(path) as pdf:
         readings = {}
+        style = pdfpage.book_style(pdf, is_scan)
         if reader is not None:
             scans = [i for i, page in enumerate(pdf, 1)
                      if is_scan(page) and not (by_page.get(i) and by_page[i]["edited"])]
@@ -608,7 +658,7 @@ def library_document(lib, doc_id: int, illustrations: bool = True, progress=None
                 items = _ocr_items(page, u["text"], boxes, illustrations)
                 counts["ocr_pages"] += 1
             else:
-                items = _native_items(page, illustrations)
+                items = _native_items(page, illustrations, style)
             counts["illustrations"] += sum(1 for it in items if it.kind == "img")
             pages.append(items)
         if progress:                             # every page read: the file is written next
@@ -619,6 +669,24 @@ def library_document(lib, doc_id: int, illustrations: bool = True, progress=None
     blocks = assemble(pages, notes, info=counts)
     counts["notes"] = sum(1 for k, _ in blocks if k == "note")
     return title, blocks, counts
+
+
+def pdf_blocks(path: Path, page_texts: dict[int, str] | None = None,
+               illustrations: bool = True) -> list[tuple]:
+    """The blocks of a PDF outside the library (book translation). page_texts
+    {page number: text}: pages read by OCR or corrected, taken as they are."""
+    import pymupdf
+    page_texts = page_texts or {}
+    with pymupdf.open(path) as pdf:
+        style = pdfpage.book_style(pdf, is_scan)
+        pages = []
+        for i, page in enumerate(pdf, 1):
+            if i in page_texts:
+                pages.append(_ocr_items(page, page_texts[i], [], False))
+            else:
+                # the picture of a scan without text is no illustration of the book
+                pages.append(_native_items(page, illustrations, style))
+    return assemble(pages)
 
 
 # ---------------------------------------------------------------- EPUB pictures
@@ -753,7 +821,7 @@ class Finish:
                               self.modern)
 
 
-TEXT_KINDS = ("p", "h1", "h2", "li", "quote")
+TEXT_KINDS = ("p", "h1", "h2", "li", "quote", "caption")
 
 
 def finish_blocks(blocks: list[tuple], lang: str, finish: Finish) -> tuple[list[tuple], list]:
