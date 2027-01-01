@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import bookformats, layout, ocr, pdfpage, wordlayer
+from . import bookformats, layout, ocr, pdfpage, picture, wordlayer
 from .book import BookError
 from .layout import join_lines
 from .wordlayer import SCAN_COVER, is_scan
@@ -164,8 +164,8 @@ def _crop(page, rect_pt) -> bookformats.Picture:
     pix = page.get_pixmap(clip=pymupdf.Rect(rect_pt), dpi=CROP_DPI)
     if pix.alpha:
         pix = pymupdf.Pixmap(pix, 0)
-    return bookformats.Picture(pix.tobytes("jpg", jpg_quality=JPEG_QUALITY), "image/jpeg",
-                               pix.width, pix.height, CROP_DPI)
+    data, mime = picture.encode(pix, CROP_DPI, JPEG_QUALITY)
+    return bookformats.Picture(data, mime, pix.width, pix.height, CROP_DPI)
 
 
 def page_pictures(page, word_rects_pt) -> list[tuple[float, bookformats.Picture]]:

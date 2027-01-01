@@ -257,6 +257,8 @@ renderer.
 the book translation (`fulltext.pdf_blocks`): drawings grouped in figures,
 kept as pictures with their labels; captions as blocks of their own
 (`caption`); hints for the paragraphs (columns, bullets, hanging indents).
+`picture.py` writes each figure as a palette PNG when its
+colours are few (lighter and sharper than a JPEG), else as a JPEG.
 `structure.numbered` takes the headings from their numbers when a book has
 them. Translation jobs made before (no `reader` in job.json) keep the old
 reader, `book.pdf_paragraphs`, so that their cache is found again.
