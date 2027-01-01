@@ -24,8 +24,6 @@ import itertools
 import re
 from collections import Counter
 
-from .layout import CALL_CLOSE, CALL_OPEN
-
 WORD = re.compile(r"[^\W\d_]+")
 
 # ---------------------------------------------------------------- typography
@@ -77,6 +75,8 @@ def _letters(s: str) -> str:
 def typo(text: str) -> str:
     """French typography of one paragraph; the note calls are boundaries the
     rules do not see (« mythe¹, que » keeps its comma against the call)."""
+    # here only: the long s and cut words need none of layout and its imports
+    from .layout import CALL_CLOSE, CALL_OPEN
     pieces = re.split(f"({CALL_OPEN}\\d+{CALL_CLOSE})", text)
     texts, calls = pieces[0::2], pieces[1::2]
     out = _rules(M.join(texts)).split(M)

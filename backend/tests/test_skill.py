@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def skill(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("skill")
     subprocess.run([sys.executable, str(ROOT / "skill" / "build_skill.py"),
-                    str(tmp / "skill.zip")], check=True, capture_output=True)
+                    str(tmp / "skill.zip"), "--no-lexicon"], check=True, capture_output=True)
     with zipfile.ZipFile(tmp / "skill.zip") as z:
         z.extractall(tmp / "unzipped")
     return tmp / "unzipped"
@@ -62,3 +62,36 @@ def test_bad_input(skill, tmp_path):
     assert run(skill, tmp_path, "read", "7").returncode == 1
     (tmp_path / "c.json").write_text("[]", encoding="utf-8")
     assert run(skill, tmp_path, "verify", "c.json").returncode == 2
+
+
+def test_modern_spelling(skill, tmp_path):
+    (tmp_path / "old.md").write_text(
+        "# One\n\nLe relieur estoit parti avec luy, & c'eſt tout.\n", encoding="utf-8")
+    assert run(skill, tmp_path, "import", "old.md").returncode == 0
+    assert json.loads(run(skill, tmp_path, "search", "était").stdout) == []
+    assert run(skill, tmp_path, "modernise", "1").returncode == 0
+    hit = json.loads(run(skill, tmp_path, "search", "était").stdout)[0]
+    assert "[était]" in hit["modern_spelling"]
+    assert "estoit" in run(skill, tmp_path, "read", "1", "One").stdout
+    assert "était" in run(skill, tmp_path, "read", "1", "One", "--modern").stdout
+    (tmp_path / "c.json").write_text(json.dumps(
+        [{"doc": 1, "page": "One", "quote": "relieur estoit parti"},
+         {"doc": 1, "page": "One", "quote": "relieur était parti"}]), encoding="utf-8")
+    result = run(skill, tmp_path, "verify", "c.json")
+    assert result.returncode == 0
+    assert "1. OK:" in result.stdout and "2. OK (modernised spelling)" in result.stdout
+    assert run(skill, tmp_path, "delete", "1").returncode == 0
+    assert json.loads(run(skill, tmp_path, "search", "était").stdout) == []
+
+
+def test_pdf_with_pypdfium2(skill, tmp_path):
+    pytest.importorskip("pypdfium2")
+    pymupdf = pytest.importorskip("pymupdf")  # only to make the file
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((50, 80), "The binder of Lyon returned the beauti-")
+    page.insert_text((50, 100), "ful atlas in June, with both of its maps.")
+    doc.set_page_labels([{"startpage": 0, "style": "r", "firstpagenum": 3}])
+    doc.save(tmp_path / "a.pdf")
+    assert run(skill, tmp_path, "import", "a.pdf").returncode == 0
+    assert "beautiful atlas" in run(skill, tmp_path, "read", "1", "p. iii").stdout

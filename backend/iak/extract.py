@@ -33,6 +33,9 @@ KINDS = {
 
 # below this many characters of native text, a PDF page is treated as scanned
 MIN_NATIVE_CHARS = 40
+# PDF and image reader: "pymupdf" (the application) or "pypdfium2" (the skill
+# package, which keeps to permissive licences; see pdfium.py)
+PDF_ENGINE = "pymupdf"
 OCR_DPI = 300
 TXT_UNIT_CHARS = 4000
 
@@ -75,6 +78,10 @@ def extract(path: str | Path, opts: Options | None = None) -> Extraction:
     kind = kind_of(path)
     if kind is None:
         raise ExtractError(f"unsupported file type: {Path(path).suffix or path}")
+    if PDF_ENGINE == "pypdfium2" and kind in ("pdf", "image"):
+        from . import pdfium
+        read = pdfium.extract_pdf if kind == "pdf" else pdfium.extract_image
+        return read(Path(path), opts)
     return {
         "pdf": extract_pdf, "image": extract_image, "docx": extract_docx,
         "txt": extract_txt, "md": extract_md, "html": extract_html,
