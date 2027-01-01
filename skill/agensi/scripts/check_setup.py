@@ -19,8 +19,11 @@ import subprocess
 import sys
 import sysconfig
 
-PACKAGES = (("pypdfium2", "pypdfium2>=5", "PDF files"), ("PIL", "pillow>=10", "scans and images"),
-            ("docx", "python-docx>=1.1", "DOCX files"))
+PACKAGES = (
+    ("pypdfium2", "pypdfium2>=5", "PDF files"),
+    ("PIL", "pillow>=10", "scans and images"),
+    ("docx", "python-docx>=1.1", "DOCX files"),
+)
 WINDOWS = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
 

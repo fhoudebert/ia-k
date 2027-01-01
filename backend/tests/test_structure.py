@@ -62,3 +62,11 @@ def test_epub_contents_list_the_chapters(tmp_path):
         files = [n for n in z.namelist() if re.fullmatch(r"OEBPS/c\d+\.xhtml", n)]
     assert re.findall(r"<a [^>]*>(.*?)</a>", nav) == ["Livre", "Premier", "Second"]
     assert len(files) > 3                       # the long chapter in several files
+
+
+def test_a_printed_table_of_chapters_is_no_chapters():
+    from iak import structure
+    table = [x for n in range(1, 9) for x in (("p", f"Chap. {n}. fueil. {n}0"), ("p", "Des galles."))]
+    body = [x for n in range(1, 4) for x in (("p", f"Chapitre {n}"), ("p", "Le relieur. " * 90))]
+    changes, n = structure.patterns(table + body)
+    assert n == 3 and min(changes) == len(table)

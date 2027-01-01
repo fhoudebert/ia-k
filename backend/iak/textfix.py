@@ -206,7 +206,10 @@ def old_ocr(texts: list[str], lexicon=frozenset()) -> tuple[list[str], list[dict
     done: dict[tuple, int] = Counter()
 
     def stop(m):
-        if not cut_at_stop(m.group(1), m.group(2), lexicon):
+        a, b = m.group(1).lower(), m.group(2).lower()
+        # without a lexicon, the book's own words: « comme » often, « com » seldom
+        if not (cut_at_stop(a, b, lexicon) if lexicon else
+                counts[a + b] >= 3 and min(counts[a], counts[b]) < 0.5 * counts[a + b]):
             return m.group(0)
         done[(f"{m.group(1)}. {m.group(2)}", m.group(1) + m.group(2), "hyphen read as a stop")] += 1
         return m.group(1)
@@ -250,8 +253,7 @@ def old_ocr(texts: list[str], lexicon=frozenset()) -> tuple[list[str], list[dict
     flat = {_flat(w) for w in lexicon} | {_flat(w) for w in old_words()} if lexicon else set()
     out = []
     for t in texts:
-        if lexicon:
-            t = STOP_CUT.sub(stop, t)
+        t = STOP_CUT.sub(stop, t)
         t = re.sub(r"([a-zà-ÿœæ]{2,})([A-ZÀ-Þ][a-zà-ÿœæ]+)", capital, t)
         t = re.sub(r"(?<=\w)&(?!\w+;)|&(?=[^\W\d_]{2,}(?!;)\b)",
                    lambda m: " & ", t)

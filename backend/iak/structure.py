@@ -225,6 +225,20 @@ def patterns(blocks: list[tuple]) -> tuple[dict[int, tuple | None], int]:
     without books)."""
     found = [(i, "book" if BOOK.match(t) else "chapter") for i, (k, t) in enumerate(blocks)
              if k in ("p", "h1", "h2") and len(t) <= 120 and (BOOK.match(t) or CHAPTER.match(t))]
+    # a table of the chapters printed in the book: many in a row, hardly a line between
+    size = [0]
+    for _, t in blocks:
+        size.append(size[-1] + (len(t) if isinstance(t, str) else 0))
+    close = [b - a < 12 and size[b] - size[a] < 500
+             for (a, _), (b, _) in zip(found, found[1:])] + [False]
+    listed, run = set(), []
+    for j, near in enumerate(close):
+        run.append(j)
+        if not near:
+            if len(run) >= 5:
+                listed.update(run[:-1])         # the last one has its text: a chapter
+            run = []
+    found = [f for j, f in enumerate(found) if j not in listed]
     if len(found) < 2:
         return {}, 0
     books = any(kind == "book" for _, kind in found)
@@ -282,3 +296,18 @@ def numbered(blocks: list[tuple]) -> tuple[list[tuple], int] | None:
         n += kind == "h1"
         out[i] = (kind, text)
     return out, n
+
+
+# ---------------------------------------------------------------- all
+
+_MOTTO = r"(?:LIBERT[ÉE]|[ÉE]GALIT[ÉE]|FRATERNIT[ÉE]|UNIT[ÉE]|INDIVISIBILIT[ÉE])"
+MOTTO = re.compile(rf"\W*{_MOTTO}(?:\W+(?:ET\W+)?{_MOTTO})*\W*")
+
+
+def headings(blocks: list[tuple], toc: list[str], typeset: bool,
+             lexicon=frozenset()) -> tuple[list[tuple], int]:
+    """The blocks with their headings decided, and the number of chapters."""
+    got = numbered(blocks) if typeset else None
+    out, n = got or structure(blocks, toc, lexicon)
+    # the mottoes heading official papers are set large, but head no section
+    return [("p", b[1]) if b[0] == "h2" and MOTTO.fullmatch(b[1]) else b for b in out], n

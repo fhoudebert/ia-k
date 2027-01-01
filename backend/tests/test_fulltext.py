@@ -5,7 +5,7 @@ import zipfile
 import numpy as np
 import pytest
 
-from iak import api, bookformats, fulltext, servers
+from iak import api, bookformats, fulltext, servers, structure
 from iak.library import Library
 
 from .conftest import needs_tesseract
@@ -552,5 +552,5 @@ def test_note_measured_too_big_and_mottoes():
     left, notes = fulltext._page_notes(
         [I("text", "7. Un article.", 10.5), I("text", "1. La note.", 8.9)], 11.8)
     assert len(left) == 1 and len(notes) == 1
-    assert fulltext.MOTTO.fullmatch("LIBERTÉ — ÉGALITÉ")
-    assert not fulltext.MOTTO.fullmatch("La Liberté reconquise")
+    assert structure.MOTTO.fullmatch("LIBERTÉ — ÉGALITÉ")
+    assert not structure.MOTTO.fullmatch("La Liberté reconquise")

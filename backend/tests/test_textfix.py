@@ -89,3 +89,12 @@ def test_surnames_are_not_split():
     texts = ["le nom de la croix de bois"] * 6 + ["M. Delacroix vint."]
     out, _ = textfix.words(texts)
     assert out[-1] == "M. Delacroix vint."
+
+
+def test_note_without_a_call():
+    from iak import bookformats
+    blocks = [("h1", "Un"), ("p", "Avant" + layout.call(1)), ("note", (1, "a")), ("note", (2, "b")),
+              ("p", "Après")]
+    assert [b[0] for b in bookformats.arranged(blocks)] == ["h1", "p", "p", "note", "note"]
+    html = bookformats.html_body(bookformats.arranged(blocks))
+    assert 'href="#r1"' in html and 'href="#r2"' not in html

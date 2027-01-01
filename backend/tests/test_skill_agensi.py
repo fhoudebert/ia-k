@@ -36,6 +36,7 @@ def run(package, tmp_path):
 
 def test_package(package):
     assert package["SKILL.md"].startswith("---\nname: cited-document-answers\n")
+    assert not [n for n, t in package.items() if "\r" in t]      # also built on Windows
     scripts = {n: t for n, t in package.items() if n.endswith(".py")}
     assert len(scripts) == 5
     for name, text in scripts.items():

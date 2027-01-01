@@ -94,17 +94,20 @@ jobs:
 
       - name: Tests
         working-directory: backend
-        run: python -m pytest -q -p no:cacheprovider tests/test_skill.py tests/test_skill_agensi.py
+        run: python -m pytest -q -p no:cacheprovider tests/test_skill.py tests/test_skill_agensi.py tests/test_skill_epub.py
 
       - name: Packages
         run: |
           python skill/build_skill.py
           python skill/build_skill.py --agensi
+          python skill/build_skill.py --epub
 
       - uses: actions/upload-artifact@v7
         with:
           name: skill
-          path: dist/cited-document-answers*.zip
+          path: |
+            dist/cited-document-answers*.zip
+            dist/pdf-to-clean-epub*.zip
           if-no-files-found: error
           retention-days: 30
 

@@ -20,6 +20,14 @@ holds four scripts whose lines `# @engine module: names` are replaced at build
 time by those functions of the engine. They share a small SQLite file. No
 modernisation there: its word list could not travel with a script.
 
+## PDF to EPUB
+
+`python skill/build_skill.py --epub` makes `dist/pdf-to-clean-epub-agensi.zip`,
+a second skill: a PDF or a scan to EPUB. Its scripts (`epub/scripts/`) are the
+steps of a chain, built the same way from `layout`, `pdfpage`, `structure`,
+`textfix`, `fulltext` and `bookformats`; `read_pages.py` replaces PyMuPDF with
+pypdfium2. Texts for the marketplace: `agensi/LISTING.md`, `epub/LISTING.md`.
+
 Tests: `pip install -r skill/requirements.txt`, then `python -m pytest backend/tests/test_skill.py` (they run the unzipped
 package).
 
