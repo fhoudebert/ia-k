@@ -75,8 +75,8 @@ def pictures(blocks) -> list[Picture]:
 
 
 def place_notes(chapters: list[list[tuple]]) -> list[list[tuple]]:
-    """Each note at the end of the chapter where its call is (a note without
-    a call found stays where it is)."""
+    """Each note at the end of the chapter where its call is, or of its own
+    when no call was found."""
     where = {}
     for i, ch in enumerate(chapters):
         for k, t in ch:
@@ -87,8 +87,8 @@ def place_notes(chapters: list[list[tuple]]) -> list[list[tuple]]:
     moved = [[] for _ in chapters]
     for i, ch in enumerate(chapters):
         for b in ch:
-            if b[0] == "note" and b[1][0] in where:
-                moved[where[b[1][0]]].append(b)
+            if b[0] == "note":
+                moved[where.get(b[1][0], i)].append(b)
             else:
                 out[i].append(b)
     return [o + m for o, m in zip(out, moved)]
@@ -128,6 +128,8 @@ def html_body(blocks: list[tuple], src=None, width=None, links: bool = True,
     epub: EPUB 3 footnotes (epub:type)."""
     out, in_list, in_notes = [], False, False
     src = src or (lambda pic: pic.data_uri())
+    called = {int(n) for k, t in blocks if k != "img"
+              for n in CALL.findall(t[1] if k == "note" else t)}
 
     def inl(t):
         return _inline(t, links, epub)
@@ -160,7 +162,7 @@ def html_body(blocks: list[tuple], src=None, width=None, links: bool = True,
             out.append(f'<figure><img src="{html.escape(src(text))}" alt=""{style}/></figure>')
         elif kind == "note":
             n, body = text
-            mark = f'<a href="#r{n}">{n}</a>' if links else str(n)
+            mark = f'<a href="#r{n}">{n}</a>' if links and n in called else str(n)
             if epub:
                 out.append(f'<aside class="note" epub:type="footnote" id="n{n}">'
                            f"<p>{mark}. {inl(body)}</p></aside>")
@@ -193,7 +195,7 @@ def _chapters(blocks, size: int = 150) -> list[list[tuple[str, str]]]:
     return [c for c in chapters if c]
 
 
-def write_epub(blocks, title: str, lang: str, out: Path) -> None:
+def write_epub(blocks, title: str, lang: str, out: Path, author: str = "") -> None:
     """EPUB 3 (with an NCX for older readers)."""
     chapters = place_notes(_chapters(blocks))
     book_id = f"urn:uuid:{uuid.uuid4()}"
@@ -225,7 +227,7 @@ def write_epub(blocks, title: str, lang: str, out: Path) -> None:
 <dc:identifier id="id">{book_id}</dc:identifier>
 <dc:title>{_esc(title)}</dc:title>
 <dc:language>{lang}</dc:language>
-<meta property="dcterms:modified">{modified}</meta>
+{f"<dc:creator>{_esc(author)}</dc:creator>" if author else ""}<meta property="dcterms:modified">{modified}</meta>
 </metadata>
 <manifest>
 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>

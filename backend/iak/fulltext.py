@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import bookformats, layout, ocr, pdfpage, picture, wordlayer
+from . import bookformats, layout, ocr, pdfpage, picture, structure, wordlayer
 from .book import BookError
 from .layout import join_lines
 from .wordlayer import SCAN_COVER, is_scan
@@ -239,7 +239,6 @@ def running_rows(pdf) -> set[int]:
     """The scanned pages (from 0) whose first row is a running head: nearly
     the same as on a page close by, however the OCR read it each time
     (« de la Louisiane. 21 », « delaLoüifiane. 23 »)."""
-    from . import structure
     keys = []
     for page in pdf:
         if not is_scan(page):
@@ -316,8 +315,6 @@ def _ocr_items(page, text: str, boxes, illustrations: bool) -> list[Item]:
     return out
 
 
-_MOTTO = r"(?:LIBERT[ÉE]|[ÉE]GALIT[ÉE]|FRATERNIT[ÉE]|UNIT[ÉE]|INDIVISIBILIT[ÉE])"
-MOTTO = re.compile(rf"\W*{_MOTTO}(?:\W+(?:ET\W+)?{_MOTTO})*\W*")
 PAGE_NO = re.compile(r"[\d\s\-–—.|]+|(page|p\.)\s*\d+|[ivxlcdm]{1,6}\.?", re.I)
 
 
@@ -368,14 +365,24 @@ def _stop_between(a: str, b: str, lex) -> bool:
 
 def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
              info: dict | None = None) -> list[tuple]:
-    """Blocks for bookformats: headings from the font sizes, running heads and
+    """Blocks for bookformats: the pages joined (join_pages), then the
+    chapters found from the book's table of contents or the chapter titles
+    (iak.structure); info gets "chapters", their number."""
+    out, toc, typeset = join_pages(pages, notes)
+    n_chapters = 0
+    if chapters:
+        out, n_chapters = structure.headings(out, toc, typeset, _lexicon())
+    if info is not None:
+        info["chapters"] = n_chapters
+    return out
+
+
+def join_pages(pages: list[list[Item]], notes: bool = True) -> tuple[list[tuple], list[str], bool]:
+    """(blocks, titles of the table of contents, typeset or not): headings from the font sizes, running heads and
     page numbers removed, paragraphs joined across pages (also when the next
     one starts with a capital, when the first plainly goes on: no full stop,
     a lowercase letter, a comma or a hyphen at its end), and the notes at the
-    foot of the pages linked to their calls (layout). chapters: the
-    chapters found from the book's table of contents or the chapter titles
-    (iak.structure); info gets "chapters", their number."""
-    from . import structure
+    foot of the pages linked to their calls (layout)."""
     typeset = any(it.typeset for items in pages for it in items)
     # the table of contents, before the running heads go (its lines repeat them)
     toc_pages: set[int] = set()
@@ -499,24 +506,13 @@ def assemble(pages: list[list[Item]], notes: bool = True, chapters: bool = True,
                 prev[1] = prev[1].rstrip()[:-1] + t          # « Fran. » « çois »
                 continue
             if (kind == "p" and not inside and prev is not None and prev[0] == "p" and not on_toc
-                    and not _capitals(prev[1])
+                    and not _capitals(prev[1]) and not _capitals(t)
                     and layout.continues(layout.strip_calls(prev[1], lambda n: ""), t)):
                 prev[1] = join_lines(prev[1], t)     # continued over a page break
                 continue
             blocks.append([kind, t])
         blocks += page_notes
-    out = [tuple(b) for b in blocks]
-    n_chapters = 0
-    numbered = structure.numbered(out) if chapters and typeset else None
-    if numbered:
-        out, n_chapters = numbered
-    elif chapters:
-        out, n_chapters = structure.structure(out, toc, _lexicon())
-    # the mottoes heading official papers are set large, but head no section
-    out = [("p", b[1]) if b[0] == "h2" and MOTTO.fullmatch(b[1]) else b for b in out]
-    if info is not None:
-        info["chapters"] = n_chapters
-    return out
+    return [tuple(b) for b in blocks], toc, typeset
 
 
 @dataclass
@@ -1052,7 +1048,6 @@ def epub_document(src: Path, out: Path, langs: str = ocr.DEFAULT_LANGS,
     doc_notes: dict[str, list] = {}
 
     # the chapters: the book's table of contents, or the chapter titles
-    from . import structure
     text_paths = [p for p in targets if readings.get(p) and readings[p].is_text]
     toc_paths: set[str] = set()
     for n, p in enumerate(text_paths):

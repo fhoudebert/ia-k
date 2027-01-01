@@ -61,32 +61,42 @@ def build(target: Path = ROOT / "dist" / "cited-document-answers.zip",
 # ---------------------------------------------------------------- Agensi
 
 AGENSI = SKILL / "agensi"
-SCRIPT_LIMIT = 20_000
+EPUB = SKILL / "epub"
+SCRIPT_LIMIT = 20 * 1024
 
 
 def _source(module: str) -> Path:
-    places = {"store": AGENSI / "store.py", "cited": SKILL / "scripts" / "cited.py"}
+    places = {"store": AGENSI / "store.py", "cited": SKILL / "scripts" / "cited.py",
+              "work": EPUB / "work.py"}
     return places.get(module, ROOT / "backend" / "iak" / f"{module}.py")
 
 
 def pieces(module: str, names: list[str]) -> str:
     """The named functions, classes and constants of a module, as written."""
     text = _source(module).read_text(encoding="utf-8")
-    lines, found = text.splitlines(), {}
+    lines, found = text.split("\n"), {}
     for node in ast.parse(text).body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
             found[node.name] = (first, node.end_lineno, True)
-        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
-            found[node.targets[0].id] = (node.lineno, node.end_lineno, False)
+        elif isinstance(node, ast.Assign):
+            for name in ast.walk(node.targets[0]):             # « A = 1 » and « A, B = 1, 2 »
+                if isinstance(name, ast.Name):
+                    found[name.id] = (node.lineno, node.end_lineno, False)
+    renamed = dict(n.split("=") for n in names if "=" in n)       # « join_lines=_join_lines »
+    names = [n.split("=")[0] for n in names]
     missing = set(names) - set(found)
     if missing:
         raise SystemExit(f"{module}: no {', '.join(sorted(missing))}")
     out = ""
-    for a, b, block in sorted(found[n] for n in names):
+    for a, b, block in sorted({found[n] for n in names}):
         code = "\n".join(lines[a - 1:b])
+        for old, new in renamed.items():
+            code = re.sub(rf"^(def|class) {old}\b", rf"\1 {new}", code)
         out += f"\n\n{code}\n\n" if block else f"{code}\n"
-    return out.replace("tess.", "")          # the module ocr, in the same file here
+    # the other modules are in the same file here: « layout.words » is « words »
+    out = re.sub(r"^ +from \.\w* import .*\n", "", out, flags=re.M)
+    return re.sub(r"(?<![\w.])(?:tess|layout|structure|textfix|wordlayer)\.(?=[A-Za-z_])", "", out)
 
 
 def standalone(script: Path) -> str:
@@ -104,27 +114,48 @@ def standalone(script: Path) -> str:
     return code
 
 
-def build_agensi(target: Path = ROOT / "dist" / "cited-document-answers-agensi.zip") -> Path:
+def _agensi_zip(target: Path, top: str, texts: dict[str, Path], scripts: dict[str, str]) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
-    top = "cited-document-answers/"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
-        _add(z, AGENSI / "SKILL.md", top + "SKILL.md")
-        _add(z, AGENSI / "examples" / "session.md", top + "examples/session.md")
-        _add(z, SKILL / "examples" / "letters.md", top + "examples/letters.md")
-        _add(z, AGENSI / "references" / "old-prints.md", top + "references/old-prints.md")
-        _add(z, ROOT / "LICENSE", top + "LICENSE.txt")
-        for script in sorted((AGENSI / "scripts").glob("*.py")):
-            z.writestr(f"{top}scripts/{script.name}", standalone(script))
+        for name, source in {**texts, "LICENSE.txt": ROOT / "LICENSE"}.items():
+            _add(z, source, f"{top}/{name}")
+        for name, code in scripts.items():
+            z.writestr(f"{top}/scripts/{name}", code)
     return target
+
+
+def build_agensi(target: Path = ROOT / "dist" / "cited-document-answers-agensi.zip") -> Path:
+    return _agensi_zip(
+        target, "cited-document-answers",
+        {"SKILL.md": AGENSI / "SKILL.md", "examples/session.md": AGENSI / "examples/session.md",
+         "examples/letters.md": SKILL / "examples/letters.md",
+         "references/old-prints.md": AGENSI / "references/old-prints.md"},
+        {p.name: standalone(p) for p in sorted((AGENSI / "scripts").glob("*.py"))})
+
+
+def build_epub(target: Path = ROOT / "dist" / "pdf-to-clean-epub-agensi.zip") -> Path:
+    """The second skill: a PDF or a scan to EPUB (epub/)."""
+    scripts = {p.name: standalone(p) for p in sorted((EPUB / "scripts").glob("*.py"))}
+    setup = standalone(AGENSI / "scripts" / "check_setup.py")       # the same, other packages
+    docx = '    ("docx", "python-docx>=1.1", "DOCX files"),\n'
+    if docx not in setup:
+        raise SystemExit("check_setup.py: the line of python-docx is not there")
+    scripts["check_setup.py"] = setup.replace(
+        docx, '    ("numpy", "numpy>=1.26", "the pictures"),\n')
+    return _agensi_zip(
+        target, "pdf-to-clean-epub",
+        {"SKILL.md": EPUB / "SKILL.md",
+         "references/review-example.md": EPUB / "references/review-example.md"}, scripts)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("target", nargs="?", type=Path)
     ap.add_argument("--agensi", action="store_true", help="the edition with standalone scripts")
+    ap.add_argument("--epub", action="store_true", help="the skill that makes EPUBs")
     ap.add_argument("--no-lexicon", action="store_true", help="smaller, weaker modernisation")
     args = ap.parse_args()
     where = [args.target] if args.target else []
-    out = build_agensi(*where) if args.agensi else \
+    out = build_epub(*where) if args.epub else build_agensi(*where) if args.agensi else \
         build(*(where or [ROOT / "dist" / "cited-document-answers.zip"]), not args.no_lexicon)
     print(f"{out} ({out.stat().st_size // 1024} KB)")
