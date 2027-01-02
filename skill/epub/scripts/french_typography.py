@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 
 # @engine work: load save utf8
-# @engine layout: CALL_OPEN CALL_CLOSE
+# @engine layout: CALL_OPEN CALL_CLOSE PAGE_OPEN PAGE_CLOSE
 # @engine textfix: M NBSP SP _M LETTER _rules _letters typo CENTURY ROMAN_END STROKES _century centuries
 
 

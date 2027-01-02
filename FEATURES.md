@@ -83,6 +83,34 @@ Installing: [README.md](README.md).
   pages are linked to their calls (*link the notes*); the illustrations
   (photographs, engravings, maps) are cut out and kept in place. As EPUB, PDF
   on A5 pages, HTML, Word, RTF or Markdown.
+- **Title, author, cover and notice** (under that heading): title, author,
+  publisher, date, link to the record and rights go to the file's metadata;
+  an EPUB gets a **cover** from the PDF (the title page when it starts with
+  the binding or Google's notice). A **notice of your own** can open or close
+  the book, in every format: a first one is suggested, yours is kept for the
+  next conversions, and its fields (`{title}`, `{author}`, `{link}`…) are
+  filled in for each book.
+- **Printed pages**: the printed numbers no longer end up in the text; in an
+  EPUB they become a list of pages ("go to page 103" on the readers that know
+  it), to cite the work as the original.
+- **A whole folder** (*Convert a folder…*, in the library), for large sets of
+  PDFs that already hold their text:
+
+  | | Convert a folder | Import, then convert |
+  |---|---|---|
+  | Library | nothing imported nor copied | the documents join it |
+  | Text | the one in the PDF | the same, with your corrections and readings |
+  | Pages without text | left, or read by Tesseract (option) | read by Tesseract |
+  | Search, questions | no | yes |
+  | For | hundreds of books, quickly | a work that deserves care |
+
+  Several books are made at once while you work; a damaged PDF does not stop
+  the others; a stopped conversion goes on where it was. A table
+  `metadata.csv` (columns `file`, `title`, `author`, `publisher`, `date`,
+  `rights`, `link`) gives the records, and `rapport-conversion.csv` says for
+  each book its pages without text, its linked notes, its share of words no
+  dictionary has: enough to choose those to proofread. On the command line:
+  `./iak.sh convert-folder PDFS BOOKS --mention @notice.txt`.
 - **A scanned PDF read again**: instead of *the library's text*, Tesseract
   reads its scanned pages again; when the PDF carries another OCR's text
   layer (ABBYY, Acrobat), each doubtful word is checked against it, and the

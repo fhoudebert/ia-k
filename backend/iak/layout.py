@@ -48,16 +48,30 @@ def call(n: int) -> str:
 
 
 CALL = re.compile(f"{CALL_OPEN}(\\d+){CALL_CLOSE}")
+# where a page of the printed book starts, inside a paragraph: its number
+PAGE_OPEN, PAGE_CLOSE = "\ue002", "\ue003"
+PAGE = re.compile(f"{PAGE_OPEN}([^{PAGE_CLOSE}]*){PAGE_CLOSE}")
+
+
+def with_page(joined: str, t: str, label: str) -> str:
+    """A page marked in a paragraph that t, its first lines, goes on."""
+    k = joined.rfind(" ", 0, len(joined) - len(t)) + 1
+    return joined[:k] + PAGE_OPEN + label + PAGE_CLOSE + joined[k:]
 
 
 # ---------------------------------------------------------------- paragraphs
+
+# « Pointe- » « à-Pitre », « lui- » « même »
+COMPOUND = re.compile(r"(?:à|de|du|des|en|la|le|les|sur|sous|aux?)-[^\W\d_]|mêmes?\b")
+
 
 def join_lines(a: str, b: str) -> str:
     """Join two lines: a hyphenation goes, the hyphen of a compound stays
     without a space (« Mid- » + « Holocene », « 2500- » + « year »)."""
     if len(a) > 1 and a[-2].isalnum() and b and (
             a[-1] in "–/" and b[0].isalpha()
-            or a[-1] == "-" and (a[-2].isdigit() or b[0].isupper()) and b[0].isalnum()):
+            or a[-1] == "-" and (a[-2].isdigit() or b[0].isupper()) and b[0].isalnum()
+            or a[-1] == "-" and COMPOUND.match(b)):
         return a + b
     return _join_lines(a, b)
 
@@ -107,18 +121,17 @@ WATERMARK = re.compile(r"^\W*(?:Digiti[sz]ed\s+)?(?:by\s+)?G[o0]{2}g[l1]e\W*$|^\
                        re.I)
 
 
-def ocr_paragraphs(text: str, boxes, head: bool = False) -> list[tuple[str, float | None]]:
+def ocr_paragraphs(text: str, boxes, head: bool = False,
+                   number: int | None = None) -> list[tuple[str, float | None]]:
     """(paragraph, type size) of an OCR page: from the geometry of its lines
     when the boxes follow the text, else Tesseract's paragraphs joined.
-    head: the first row is a running head, left out."""
+    head: the first row is a running head, left out; number: the page's."""
     lines = _lines(text, boxes)
     if not lines:
         return [(t, None) for t in text_paragraphs(text)]
     lines = [ln for ln in lines if not WATERMARK.match(ln["text"])]
-    if head:
-        gone = {id(ln) for ln in head_row(lines)}
-        lines = [ln for ln in lines if id(ln) not in gone]
-    lines = drop_foot(lines)
+    gone = {id(ln) for ln in head_row(lines)} if head else set()
+    lines = drop_foot([ln for ln in drop_number(lines, number) if id(ln) not in gone])
     # the type size of a line from the height of its words (capitals and
     # descenders even out in the median)
     return [(t, round(h * 0.75, 0)) for t, h, _ in paragraphs(lines)]
@@ -179,6 +192,108 @@ def drop_foot(lines: list[dict]) -> list[dict]:
     return lines
 
 
+# ---------------------------------------------------------------- printed page numbers
+
+ALONE = re.compile(r"\W*(\d{1,4})\W*")
+IN_HEAD = re.compile(r"\W*(\d{1,4})\s+\D{3,}|\D{3,}?\s(\d{1,4})\W*")
+
+
+def _edge_rows(lines: list[dict]) -> list[dict]:
+    """The lines level with the first one or the last one of a page."""
+    if not lines:
+        return []
+    top, foot = min(lines, key=lambda ln: ln["y0"]), max(lines, key=lambda ln: ln["y1"])
+    return [ln for ln in lines if ln["y0"] < top["y1"] + 0.6 * top["h"]
+            or ln["y1"] > foot["y0"] - 0.6 * foot["h"]]
+
+
+def _numbers(lines: list[dict]) -> set[int]:
+    out = set()
+    for ln in _edge_rows(lines):
+        m = ALONE.fullmatch(ln["text"]) or len(ln["text"]) < 70 and IN_HEAD.fullmatch(ln["text"])
+        if m:
+            out.add(int(next(g for g in m.groups() if g)))
+    return out - {0}
+
+
+def _longest_run(numbers: list[set[int]], lo: int, hi: int) -> list[tuple[int, int]]:
+    """The pages lo to hi whose numbers grow with the pages, never faster
+    (plates have none): [(page, number)], the most there are."""
+    best: list[tuple] = []                         # (score, page, number, the one before)
+    for i in range(lo, hi):
+        for n in numbers[i]:
+            score, before = 1.0, None
+            for k in range(len(best) - 1, -1, -1):
+                s, j, m, _ = best[k]
+                if i - j > 60:
+                    break
+                step = s + 1 + 0.5 * (n - m == i - j)
+                if 0 < n - m <= i - j and step > score:
+                    score, before = step, k
+            best.append((score, i, n, before))
+    run = []
+    k = max(range(len(best)), key=lambda x: best[x][0], default=None)
+    while k is not None:
+        _, i, n, k = best[k]
+        run.append((i, n))
+    run.reverse()
+    # one far from the others is no page number (a library's notice at the start)
+    while len(run) > 1 and run[1][0] - run[0][0] > 2 * (run[1][1] - run[0][1]) + 3:
+        run.pop(0)
+    return run
+
+
+def page_numbers(pages: list[list[dict]]) -> tuple[list[str | None], list[int | None]]:
+    """(label of each page, number read on it) from the lines of the pages of
+    a book. Only numbers that follow each other count, so that a date or a
+    note is not taken for one; a book in two parts may start again at 1. The
+    pages between two numbers that agree get theirs (the first page of a
+    chapter often has none). Nothing when the book prints no numbers."""
+    found = [_numbers(lines) for lines in pages]
+    labels: list[str | None] = [None] * len(pages)
+    read: list[int | None] = [None] * len(pages)
+    todo = [(0, len(pages))]
+    while todo:
+        lo, hi = todo.pop()
+        run = _longest_run(found, lo, hi)
+        if len(run) < 5:
+            continue
+        (first, n0), last = run[0], run[-1][0]
+        todo += [(lo, first), (last + 1, hi)]
+        if len(run) < 0.3 * sum(bool(p) for p in pages[first:last + 1]):
+            continue
+        for (i, n), (j, m) in zip(run, run[1:] + [(last, 0)]):
+            read[i] = n
+            labels[i] = str(n)
+            if m - n == j - i:
+                for x in range(i + 1, j):
+                    labels[x] = str(n + x - i)
+        if first > lo and n0 > 1 and len(pages[first - 1]) >= 5:
+            labels[first - 1] = str(n0 - 1)
+    return labels, read
+
+
+def drop_number(lines: list[dict], n: int | None) -> list[dict]:
+    """The lines of a page without its number, and without the running head
+    beside it at the top."""
+    if n is None:
+        return lines
+    at = [ln for ln in _edge_rows(lines) if n in _numbers([ln])]
+    if not at:
+        return lines
+    num, top = at[0], min(lines, key=lambda ln: ln["y0"])
+    gone = {id(num)} if ALONE.fullmatch(num["text"]) else set()
+    if num["y0"] < top["y1"]:
+        row = [ln for ln in lines if abs(ln["y0"] + ln["y1"] - num["y0"] - num["y1"])
+               < 0.7 * min(ln["y1"] - ln["y0"], num["y1"] - num["y0"])]
+        foot = max(ln["y1"] for ln in row) - 0.3 * num["h"]
+        # a head stands clear of the text (the boxes of some OCRs overlap)
+        if sum(len(ln["text"]) for ln in row) < 60 and \
+                all(ln["y0"] > foot for ln in lines if ln not in row):
+            gone.update(id(ln) for ln in row)
+    return [ln for ln in lines if id(ln) not in gone]
+
+
 def head_row(lines: list[dict]) -> list[dict]:
     """The lines of the first row of a page (running head, page number)."""
     if len(lines) < 4:
@@ -212,6 +327,11 @@ def paragraphs(lines: list[dict]) -> list[tuple[str, float, float]]:
                 paras.append([ln])
             else:
                 paras[-1].append(ln)
+            continue
+        # the rest of a loosely spaced line (« comme nuls | les arrêtés du »)
+        if abs(ln["y0"] - prev["y0"]) < 0.3 * H and abs(ln["y1"] - prev["y1"]) < 0.3 * H \
+                and 0 <= ln["x0"] - prev["x1"] < 1.5 * H:
+            paras[-1].append(ln)
             continue
         # another type size (a line of a word or two has no reliable height;
         # the heights of OCR words vary with ascenders and descenders)

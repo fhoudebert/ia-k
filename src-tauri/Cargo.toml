@@ -1,6 +1,6 @@
 [package]
 name = "ia-k"
-version = "1.0.0"
+version = "1.0.3"
 description = "IA-K, a local and portable document assistant"
 authors = ["fhoudebert"]
 license = "MIT"

@@ -60,7 +60,7 @@ def test_epub_contents_list_the_chapters(tmp_path):
     with zipfile.ZipFile(out) as z:
         nav = z.read("OEBPS/nav.xhtml").decode()
         files = [n for n in z.namelist() if re.fullmatch(r"OEBPS/c\d+\.xhtml", n)]
-    assert re.findall(r"<a [^>]*>(.*?)</a>", nav) == ["Livre", "Premier", "Second"]
+    assert re.findall(r"<a [^>]*>(.*?)</a>", nav) == ["Page de titre", "Premier", "Second"]
     assert len(files) > 3                       # the long chapter in several files
 
 

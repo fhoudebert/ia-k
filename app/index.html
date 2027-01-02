@@ -40,6 +40,7 @@
       <div class="toolbar">
         <button class="primary" id="import-btn" data-i18n="lib.import"></button>
         <button id="folder-btn" data-i18n="folder.import"></button>
+        <button id="convert-btn" data-i18n="cf.button"></button>
         <label class="check"><input type="checkbox" id="import-reference">
           <span data-i18n="lib.reference"></span></label>
         <span class="muted" data-i18n="lib.drop"></span>
@@ -64,6 +65,60 @@
         <div class="row">
           <button class="primary" data-i18n="folder.add"></button>
           <button type="button" class="link" id="folder-cancel" data-i18n="folder.cancel"></button>
+        </div>
+      </form>
+      <form id="convert-form" class="panel folder-form convert-form" hidden>
+        <div class="row"><strong data-i18n="cf.title"></strong>
+          <span id="convert-source" class="muted"></span></div>
+        <div class="cf-compare">
+          <div><strong data-i18n="cf.here"></strong><p data-i18n="cf.here_text"></p></div>
+          <div><strong data-i18n="cf.import"></strong><p data-i18n="cf.import_text"></p></div>
+        </div>
+        <div class="row"><span data-i18n="cf.output"></span>
+          <span id="convert-output" class="muted"></span>
+          <button type="button" class="link" id="convert-output-btn" data-i18n="cf.choose"></button></div>
+        <div class="row"><span data-i18n="cf.table"></span>
+          <span id="convert-table" class="muted"></span>
+          <button type="button" class="link" id="convert-table-btn" data-i18n="cf.choose"></button></div>
+        <p class="muted" data-i18n="cf.table_note"></p>
+        <div class="row">
+          <select name="format">
+            <option value="epub">EPUB</option>
+            <option value="pdf" data-i18n="ft.fmt_pdf"></option>
+            <option value="html">HTML</option>
+            <option value="docx">Word (DOCX)</option>
+            <option value="rtf">RTF</option>
+            <option value="md">Markdown</option>
+            <option value="gutenberg" data-i18n="ft.fmt_gutenberg"></option>
+          </select>
+          <label class="check"><input type="checkbox" name="recursive" checked>
+            <span data-i18n="folder.recursive"></span></label>
+          <label class="check"><input type="checkbox" name="again">
+            <span data-i18n="cf.again"></span></label>
+          <label class="check"><span data-i18n="cf.workers"></span>
+            <input type="number" name="workers" min="1" max="16"></label>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" name="illustrations" checked>
+            <span data-i18n="ft.illustrations"></span></label>
+          <label class="check"><input type="checkbox" name="notes" checked>
+            <span data-i18n="ft.notes"></span></label>
+          <label class="check"><input type="checkbox" name="typography" checked>
+            <span data-i18n="ft.typography"></span></label>
+          <label class="check"><input type="checkbox" name="cut_words" checked>
+            <span data-i18n="ft.cut_words"></span></label>
+          <label class="check"><input type="checkbox" name="old_print">
+            <span data-i18n="ft.old_print"></span></label>
+          <label class="check"><input type="checkbox" name="modern">
+            <span data-i18n="ft.modern"></span></label>
+          <label class="check"><input type="checkbox" name="ocr">
+            <span data-i18n="cf.ocr"></span></label>
+        </div>
+        <details class="bk" id="convert-book"></details>
+        <p id="convert-preview"></p>
+        <div class="row">
+          <button class="primary" data-i18n="cf.start"></button>
+          <button type="button" class="link" id="convert-cancel" data-i18n="folder.cancel"></button>
         </div>
       </form>
       <div class="collections">
@@ -358,6 +413,7 @@
           <span data-i18n="ft.old_print"></span></label>
         <label class="check"><input type="checkbox" name="modern">
           <span data-i18n="ft.modern"></span></label>
+        <details class="bk" id="fulltext-book"></details>
         <button class="primary" data-i18n="ft.make"></button>
         <button type="button" class="link close" id="fulltext-close">×</button>
         <div class="ft-progress" id="fulltext-progress" hidden>

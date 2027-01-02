@@ -25,8 +25,9 @@ from xml.etree import ElementTree
 
 # @engine work: load save utf8
 # @engine layout: CALL_OPEN CALL_CLOSE CALL split_calls strip_calls
-# @engine bookformats: ILLEGAL CSS Picture pictures place_notes _inline _esc html_body _chapters
-# @engine bookformats: write_epub clean
+# @engine layout: PAGE_OPEN PAGE_CLOSE PAGE
+# @engine bookformats: ILLEGAL CSS Picture pictures place_notes _inline _page _esc html_body _alt _cut
+# @engine bookformats: FRONT _said _metadata _chapters write_epub clean
 
 COMMON = {"fr": "le la les des une est dans que qui pour", "en": "the of and to in is that for with was",
           "es": "el los las una que del por con para es", "de": "der die das und ist nicht mit den von",

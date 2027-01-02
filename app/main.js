@@ -187,7 +187,7 @@ async function pollJobs() {
 }
 
 // jobs that stop when asked while running (the others only while queued)
-const CANCELLABLE = new Set(["read", "fulltext", "scan"]);
+const CANCELLABLE = new Set(["read", "fulltext", "scan", "convert_folder"]);
 
 function renderJobs() {
   renderActivity();
@@ -219,6 +219,9 @@ function renderJobs() {
     }
     if (j.status === "done" && j.kind === "scan" && j.result) {
       li.append(el("span", { class: "muted" }, scanSummary(j.result)));
+    }
+    if (["done", "cancelled"].includes(j.status) && j.kind === "convert_folder" && j.result) {
+      li.append(el("span", { class: "muted" }, convertSummary(j.result)));
     }
     ul.append(li);
   }
@@ -560,6 +563,70 @@ async function followFolder(ev) {
     const c = state.collections.find((x) => x.name === r.collection);
     if (c) { state.collection = c.id; renderCollections(); renderLibrary(); }
   } catch (e) { fail(e); }
+}
+
+// ------------------------------------------------ a folder converted without import
+
+const convert = { source: "", output: "", table: "" };
+
+async function chooseConvert() {
+  if (!TAURI || !TAURI.dialog) { toast(t("tr.export_desktop"), true); return; }
+  const path = await TAURI.dialog.open({ directory: true, multiple: false });
+  if (path) await openConvertForm(Array.isArray(path) ? path[0] : path);
+}
+
+async function openConvertForm(path) {
+  Object.assign(convert, { source: path, output: "", table: "" });
+  bookFields($("#convert-book"), { notice: await get("/api/notice") });
+  $("#convert-source").textContent = path;
+  $("#convert-form").hidden = false;
+  await previewConvert();
+}
+
+function convertBody() {
+  const f = $("#convert-form");
+  const on = (name) => f.elements[name].checked;
+  return { source: convert.source, output: convert.output, table: convert.table,
+    format: f.format.value, recursive: on("recursive"), again: on("again"),
+    workers: Number(f.workers.value) || null, illustrations: on("illustrations"),
+    notes: on("notes"), typography: on("typography") ? null : false, cut_words: on("cut_words"),
+    old_print: on("old_print"), modern: on("modern"), ocr: on("ocr") };
+}
+
+/** How many PDFs, where the results go, which table was found. */
+async function previewConvert() {
+  const f = $("#convert-form");
+  const go = f.querySelector("button.primary");
+  go.disabled = true;
+  const r = await post("/api/convert-folder", { ...convertBody(), preview: true });
+  f.workers.value = f.workers.value || r.workers;
+  $("#convert-output").textContent = r.output;
+  $("#convert-table").textContent = r.table ? t("cf.table_lines", { name: r.table, n: r.table_lines })
+                                            : t("cf.table_none");
+  $("#convert-preview").textContent = t("cf.preview", { n: r.todo }) +
+    (r.already ? ` ${t("cf.already", { n: r.already })}` : "");
+  go.disabled = !r.todo;
+}
+
+async function startConvert(ev) {
+  ev.preventDefault();
+  try {
+    const { job } = await post("/api/convert-folder", { ...convertBody(), ...bookValues($("#convert-book")) });
+    $("#convert-form").hidden = true;
+    toast(t("cf.started"));
+    const done = await waitJob(job);
+    if (done.status === "error") fail(done.error);
+    else toast(convertSummary(done.result));
+  } catch (e) { fail(e); }
+}
+
+function convertSummary(r) {
+  const parts = [t("cf.converted", { n: r.converted })];
+  if (r.already) parts.push(t("cf.already", { n: r.already }));
+  if (r.no_text) parts.push(t("cf.no_text", { n: r.no_text }));
+  if (r.errors) parts.push(t("cf.errors", { n: r.errors }));
+  if (r.not_in_table) parts.push(t("cf.not_in_table", { n: r.not_in_table }));
+  return `${parts.join(" ")} ${t("cf.report", { path: r.report })}`;
 }
 
 async function scanFolder(f) {
@@ -979,6 +1046,47 @@ function sizeLabel(n) {
     : `${Math.max(1, Math.round(n / 1e3))} ${t("ft.kb")}`;
 }
 
+/** The fields of a made book, in a <details>: what it says of the original
+ * (one document only), its notice, its cover. */
+function bookFields(box, { about, notice }) {
+  const label = (key, field) => el("label", {}, el("span", {}, t(key)), field);
+  const text = el("textarea", { name: "notice_text", rows: "4" });
+  text.value = notice.text;
+  const at = el("select", { name: "notice_at" },
+    ...["start", "end", "both"].map((v) => el("option", { value: v }, t(`bk.at_${v}`))));
+  at.value = notice.at;
+  const on = el("input", { type: "checkbox", name: "notice_on" });
+  on.checked = notice.on;
+  const cover = el("input", { type: "checkbox", name: "cover" });
+  cover.checked = true;
+  const details = el("div", { class: "bk-notice" }, text,
+    el("div", { class: "row" }, label("bk.at", at),
+      el("button", { type: "button", class: "link", onclick: () => { text.value = notice.default; } },
+        t("bk.default"))),
+    el("p", { class: "muted" }, t("bk.fields")));
+  const show = () => { details.hidden = !on.checked; };
+  on.addEventListener("change", show);
+  show();
+  const grid = el("div", { class: "bk-about" });
+  for (const k of about ? ["title", "author", "publisher", "date", "link", "rights"] : []) {
+    const input = el("input", { name: `about_${k}`, autocomplete: "off" });
+    input.value = about[k] || "";
+    grid.append(label(k === "title" ? "bk.title_" : `bk.${k}`, input));
+  }
+  box.replaceChildren(el("summary", {}, t("bk.title")), grid,
+    el("label", { class: "check" }, cover, el("span", {}, t("bk.cover"))),
+    el("label", { class: "check" }, on, el("span", {}, t("bk.notice"))), details);
+}
+
+/** What bookFields holds, for the API. */
+function bookValues(box) {
+  const get1 = (name) => box.querySelector(`[name="${name}"]`);
+  const about = {};
+  box.querySelectorAll('[name^="about_"]').forEach((i) => { about[i.name.slice(6)] = i.value.trim(); });
+  return { ...(Object.keys(about).length ? { about } : {}), cover: get1("cover").checked,
+    notice: { on: get1("notice_on").checked, text: get1("notice_text").value, at: get1("notice_at").value } };
+}
+
 async function openFulltext() {
   const f = $("#fulltext-panel");
   if (!f.hidden) { f.hidden = true; return; }
@@ -992,6 +1100,8 @@ async function openFulltext() {
   $("#fulltext-notes").hidden = epub;
   $("#fulltext-note").textContent = t(epub ? "ft.note_epub" : "ft.note_pdf");
   $("#fulltext-files").replaceChildren();          // not the previous document's
+  $("#fulltext-book").hidden = epub;               // an EPUB keeps its own
+  if (!epub) bookFields($("#fulltext-book"), await get(`/api/documents/${state.doc.id}/about`));
   f.hidden = false;
   await loadFulltextFiles();
 }
@@ -1069,7 +1179,8 @@ async function makeFulltext(ev) {
       format: f.format.value, method: f.method.hidden ? null : f.method.value, illustrations: f.illustrations.checked,
       notes: f.notes.checked, typography: f.typography.checked ? null : false,
       cut_words: f.cut_words.checked, old_print: f.old_print.checked,
-      modern: f.modern.checked });
+      modern: f.modern.checked,
+      ...($("#fulltext-book").hidden ? {} : bookValues($("#fulltext-book"))) });
     const done = waitJob(job);                    // starts the polling, shows the progress
     const r = await done;
     if (r.status === "cancelled") { toast(t("ft.cancelled")); return; }
@@ -1934,6 +2045,21 @@ function wire() {
   $("#folder-btn").addEventListener("click", () => chooseFolder().catch(fail));
   $("#folder-form").addEventListener("submit", followFolder);
   $("#folder-cancel").addEventListener("click", () => { $("#folder-form").hidden = true; });
+  $("#convert-btn").addEventListener("click", () => chooseConvert().catch(fail));
+  $("#convert-cancel").addEventListener("click", () => { $("#convert-form").hidden = true; });
+  $("#convert-form").addEventListener("submit", startConvert);
+  for (const name of ["format", "recursive", "again"]) {
+    $("#convert-form").elements[name].addEventListener("change", () => previewConvert().catch(fail));
+  }
+  $("#convert-output-btn").addEventListener("click", async () => {
+    const path = await TAURI.dialog.open({ directory: true, multiple: false });
+    if (path) { convert.output = path; previewConvert().catch(fail); }
+  });
+  $("#convert-table-btn").addEventListener("click", async () => {
+    const path = await TAURI.dialog.open({ multiple: false,
+      filters: [{ name: "CSV", extensions: ["csv", "tsv", "txt"] }] });
+    if (path) { convert.table = path; previewConvert().catch((e) => { convert.table = ""; fail(e); }); }
+  });
   $("#coll-new-btn").addEventListener("click", () => {
     $("#coll-new").hidden = false; $("#coll-new-btn").hidden = true; $("#coll-new").name.focus(); });
   $("#coll-new-cancel").addEventListener("click", closeCollectionForm);

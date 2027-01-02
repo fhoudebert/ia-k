@@ -305,3 +305,24 @@ button.link.inline { padding: 0 2px; font-size: inherit; }
 .word-changes .change.refused { opacity: .6; text-decoration: line-through; }
 .word-changes del { color: var(--muted); }
 .word-changes ins { text-decoration: none; font-weight: 600; }
+
+/* what a made book says: title, author, cover, notice */
+.bk { flex-basis: 100%; }
+.bk summary { cursor: pointer; }
+.bk[open] { display: flex; flex-direction: column; gap: 8px; padding: 4px 0; }
+.bk-about { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 6px 14px; }
+.bk-about:empty { display: none; }
+.bk-about label, .bk-notice label { display: flex; align-items: center; gap: 8px; }
+.bk-about span { flex: 0 0 110px; color: var(--muted); font-size: 13px; }
+.bk-about input { flex: 1; min-width: 0; }
+.bk-notice { display: flex; flex-direction: column; gap: 6px; }
+.bk-notice[hidden] { display: none; }
+.bk-notice textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.bk-notice p { margin: 0; }
+
+/* a folder converted without import */
+.convert-form .row { display: flex; gap: 6px 14px; align-items: center; flex-wrap: wrap; }
+.convert-form input[type=number] { width: 56px; }
+.cf-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+.cf-compare > div { background: var(--accent-soft); border-radius: var(--radius); padding: 8px 12px; font-size: 13px; }
+.cf-compare > div + div { background: none; box-shadow: inset 0 0 0 1px var(--line); }

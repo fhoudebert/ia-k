@@ -24,6 +24,7 @@ from pathlib import Path
 # @engine book: join_lines=_join_lines
 # @engine layout: END GOES_ON NOTE_START SUPER NOTE_SIZE NOTE_SIZE_NEXT CALL_OPEN CALL_CLOSE call CALL
 # @engine layout: MISREAD MISREAD_LETTER join_lines continues note_mark _call_patterns words link_call
+# @engine layout: PAGE_OPEN PAGE_CLOSE with_page COMPOUND
 # @engine layout: WORD strip_calls
 # @engine textfix: cut_at_stop
 # @engine structure: TOC_HEAD TOC_END plain is_toc_page toc_titles _speck

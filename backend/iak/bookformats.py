@@ -8,7 +8,10 @@ and text cannot show them: RTF gets them as pictures, text a mark); and
 ("note", (n, text)) for note n, whose call is the mark layout.call(n) in a
 paragraph. Notes go to the end of the chapter of their call: EPUB 3
 footnotes (popups on readers that know them), linked both ways in HTML,
-superscripts and a list in PDF, Word and RTF, [^n] in Markdown. EPUB is cut into chapters at h1 headings (or
+superscripts and a list in PDF, Word and RTF, [^n] in Markdown. For EPUB
+only, ("page", label) and the marks layout.PAGE in a paragraph say where a
+page of the printed book starts, and ("break", "") starts a new file.
+About: who wrote the book, its cover, a notice of one's own. EPUB is cut into chapters at h1 headings (or
 every 150 blocks), for e-readers; the PDF is laid out on A5 pages, the size
 of a reader's screen, with fonts embedded by MuPDF (Latin, Greek, Cyrillic,
 Hebrew and CJK scripts; Arabic is not shaped well).
@@ -26,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree
 
-from .layout import CALL, split_calls, strip_calls
+from .layout import CALL, PAGE, split_calls, strip_calls
 
 # characters XML refuses: one of them, and a reader stops showing the chapter
 ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -49,6 +52,9 @@ p.caption { text-indent: 0; font-size: .85em; margin: 0 0 1.2em; }
 a.noteref { text-decoration: none; }
 .notes { margin-top: 1.5em; border-top: 1px solid #999; padding-top: .4em; font-size: .85em; }
 .note p, p.note { text-indent: 0; margin: 0 0 .3em; }
+p.about { text-indent: 0; text-align: left; }
+.cover { margin: 0; text-align: center; }
+.cover img { max-width: 100%; max-height: 100vh; }
 """
 
 
@@ -61,6 +67,7 @@ class Picture:
     width: int = 0
     height: int = 0
     dpi: int = 150
+    alt: str = ""                     # said in its place when it has no caption
 
     @property
     def ext(self) -> str:
@@ -68,6 +75,70 @@ class Picture:
 
     def data_uri(self) -> str:
         return f"data:{self.mime};base64,{base64.b64encode(self.data).decode('ascii')}"
+
+
+@dataclass
+class About:
+    """What a made book says of the original and of itself. mention: a notice
+    of one's own, with fields ({titre}, {lien}...: FIELDS); mention_at:
+    start, end or both."""
+    author: str = ""
+    publisher: str = ""
+    date: str = ""                    # of the original
+    rights: str = ""
+    link: str = ""                    # the record of the original, its permalink
+    file: str = ""                    # the name of the original file
+    mention: str = ""
+    mention_at: str = "start"
+    cover: Picture | None = None
+
+    def notice(self, title: str) -> list[str]:
+        """The paragraphs of the notice, its fields filled in; a line whose
+        fields are all empty is left out (« Notice : {lien} » without link)."""
+        values = {"titre": title, "auteur": self.author, "editeur": self.publisher,
+                  "date": self.date, "droits": self.rights, "lien": self.link,
+                  "fichier": self.file, "jour": time.strftime("%Y-%m-%d")}
+        values.update({FIELDS[k]: v for k, v in values.items()})
+        out = []
+        for line in self.mention.splitlines():
+            used = [values[f] for f in re.findall(r"\{(\w+)\}", line) if f in values]
+            if line.strip() and (not used or any(used)):
+                out.append(re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group()),
+                                  line).strip())
+        return out
+
+
+ABOUT = ("title", "author", "publisher", "date", "rights", "link")
+# a first notice, to write one's own from
+DEFAULT_NOTICE = {
+    "fr": "Cette version numérique a été générée automatiquement à partir du document numérisé. "
+          "Elle peut comporter des erreurs de reconnaissance de caractères ou de mise en forme. "
+          "Le fac-similé PDF demeure la version de référence.\nDocument d'origine : {lien}",
+    "en": "This digital version was made automatically from the scanned document. It may hold "
+          "errors of character recognition or of layout. The PDF facsimile remains the version "
+          "of reference.\nOriginal document: {link}"}
+# the fields of a notice, in French and in English
+FIELDS = {"titre": "title", "auteur": "author", "editeur": "publisher", "date": "date",
+          "droits": "rights", "lien": "link", "fichier": "file", "jour": "today"}
+NOTICE = {"fr": "À propos de cette version", "en": "About this version"}
+FRONT = {"fr": "Page de titre", "en": "Title page"}
+
+
+def _said(names: dict[str, str], lang: str) -> str:
+    return names["fr" if lang.startswith("fr") else "en"]
+
+
+def with_notice(blocks: list[tuple], title: str, lang: str, about: About) -> list[tuple]:
+    """The book with its notice at the start, at the end or both."""
+    lines = about.notice(title)
+    if not lines:
+        return blocks
+    notice = [(_cut(blocks), _said(NOTICE, lang))] + [("about", ln) for ln in lines]
+    if about.mention_at != "end":
+        blocks = [*notice, ("break", ""), *blocks]
+    if about.mention_at in ("end", "both"):
+        blocks = [*blocks, ("break", ""), *notice]
+    return blocks
 
 
 def pictures(blocks) -> list[Picture]:
@@ -103,6 +174,10 @@ def arranged(blocks) -> list[tuple]:
 
 def _inline(text: str, links: bool, epub: bool) -> str:
     """Escaped text with its note calls as superscripts (linked to the note)."""
+    if epub and PAGE.search(text):
+        bits = PAGE.split(text)                     # text, label, text, label, text
+        return "".join(_page(b) if i % 2 else _inline(b, links, epub)
+                       for i, b in enumerate(bits))
     out = []
     for piece in split_calls(text):
         if isinstance(piece, int):
@@ -115,6 +190,11 @@ def _inline(text: str, links: bool, epub: bool) -> str:
         else:
             out.append(_esc(piece))
     return "".join(out)
+
+
+def _page(label: str) -> str:
+    """Where a page of the printed book starts (write_epub gives the id)."""
+    return f'<span epub:type="pagebreak" role="doc-pagebreak" id="pg" title="{_esc(label)}"></span>'
 
 
 def _esc(text: str) -> str:
@@ -133,7 +213,9 @@ def html_body(blocks: list[tuple], src=None, width=None, links: bool = True,
 
     def inl(t):
         return _inline(t, links, epub)
-    for kind, text in blocks:
+    for i, (kind, text) in enumerate(blocks):
+        if kind == "break":
+            continue
         if kind == "li" and not in_list:
             out.append("<ul>")
             in_list = True
@@ -151,6 +233,12 @@ def html_body(blocks: list[tuple], src=None, width=None, links: bool = True,
             out.append(f"<{kind}>{inl(text)}</{kind}>")
         elif kind == "li":
             out.append(f"<li>{inl(text)}</li>")
+        elif kind == "page":
+            out.append(_page(text))
+        elif kind == "about":
+            line = re.sub(r'https?://[^\s<>"]+[^\s<>".,;:)]', r'<a href="\g<0>">\g<0></a>',
+                          _esc(text))
+            out.append(f'<p class="about">{line}</p>')
         elif kind == "caption":
             out.append(f'<p class="caption">{inl(text)}</p>')
         elif kind == "quote":
@@ -159,7 +247,8 @@ def html_body(blocks: list[tuple], src=None, width=None, links: bool = True,
             out.append(f"<pre>{_esc(strip_calls(text))}</pre>")
         elif kind == "img":
             style = f' style="width:{width(text)}"' if width else ""
-            out.append(f'<figure><img src="{html.escape(src(text))}" alt=""{style}/></figure>')
+            out.append(f'<figure><img src="{html.escape(src(text))}" '
+                       f'alt="{html.escape(_alt(blocks, i))}"{style}/></figure>')
         elif kind == "note":
             n, body = text
             mark = f'<a href="#r{n}">{n}</a>' if links and n in called else str(n)
@@ -177,57 +266,114 @@ def html_body(blocks: list[tuple], src=None, width=None, links: bool = True,
     return "\n".join(out)
 
 
-def write_html(blocks, title: str, lang: str, out: Path) -> None:
+def _alt(blocks, i: int) -> str:
+    """What is said in place of picture i: its caption, else its own alt."""
+    if i + 1 < len(blocks) and blocks[i + 1][0] == "caption":
+        return PAGE.sub("", strip_calls(blocks[i + 1][1], lambda n: ""))
+    return blocks[i][1].alt
+
+
+def write_html(blocks, title: str, lang: str, out: Path, about: About | None = None) -> None:
+    metas = "".join(f'<meta name="{k}" content="{html.escape(v)}">\n' for k, v in (
+        ("author", about.author), ("description", " ".join(about.notice(title)))) if v) \
+        if about else ""
     out.write_text(
         f'<!DOCTYPE html>\n<html lang="{lang}">\n<head>\n<meta charset="utf-8">\n'
-        f"<title>{_esc(title)}</title>\n<style>{CSS}</style>\n</head>\n<body>\n"
+        f"<title>{_esc(title)}</title>\n{metas}<style>{CSS}</style>\n</head>\n<body>\n"
         f"{html_body(arranged(blocks))}\n</body>\n</html>\n", encoding="utf-8")
 
 
+def _cut(blocks) -> str:
+    """The headings that start a chapter: h1, or h2 in a book without h1."""
+    return "h1" if any(b[0] == "h1" for b in blocks) else "h2"
+
+
 def _chapters(blocks, size: int = 150) -> list[list[tuple[str, str]]]:
-    """Chapters at the h1 headings, or at the h2 ones in a book without h1."""
-    cut = "h1" if any(b[0] == "h1" for b in blocks) else "h2"
+    """Chapters at the headings of the first level, each with the mark of the
+    page it starts on."""
+    cut = _cut(blocks)
     chapters: list[list] = [[]]
     for b in blocks:
-        if (b[0] == cut and chapters[-1]) or len(chapters[-1]) >= size:
-            chapters.append([])
+        last = chapters[-1]
+        if (b[0] in (cut, "break") and last) or len(last) >= size:
+            k = len(last)
+            while b[0] == cut and k and last[k - 1][0] == "page":
+                k -= 1
+            if k:
+                chapters.append(last[k:])
+                del last[k:]
         chapters[-1].append(b)
-    return [c for c in chapters if c]
+    return [c for c in chapters if c and c != [("break", "")]]
 
 
-def write_epub(blocks, title: str, lang: str, out: Path, author: str = "") -> None:
+def _metadata(title: str, lang: str, author: str, about) -> str:
+    """The Dublin Core lines of an EPUB."""
+    out = [("title", title), ("language", lang)]
+    out += [("creator", a.strip()) for a in (author or "").split(" ; ") if a.strip()]
+    if about:
+        year = re.search(r"\d{4}(-\d\d(-\d\d)?)?", about.date)
+        out += [("publisher", about.publisher), ("date", year.group() if year else ""),
+                ("rights", about.rights), ("source", about.link or about.file),
+                ("description", " ".join(about.notice(title)))]
+    return "\n".join(f"<dc:{k}>{_esc(v)}</dc:{k}>" for k, v in out if v)
+
+
+def write_epub(blocks, title: str, lang: str, out: Path, author: str = "",
+               about=None) -> None:
     """EPUB 3 (with an NCX for older readers)."""
     chapters = place_notes(_chapters(blocks))
     book_id = f"urn:uuid:{uuid.uuid4()}"
-    titles = []
+    cut = _cut(blocks)
+    # the table of contents: the files that start a chapter (a long chapter
+    # is cut in several files: the ones that go on are not listed)
+    titles, listed = [], []
     for i, ch in enumerate(chapters, 1):
+        first = next((k for k, _ in ch if k not in ("img", "note", "page", "break")), None)
         head = next((t for k, t in ch if k in ("h1", "h2")), None)
+        opens = i == 1 or ch[0][0] == "break"
+        if opens and first != cut and i < len(chapters):    # what comes before the chapters
+            length = sum(len(t) for k, t in ch if k not in ("img", "note"))
+            head = _said(FRONT, lang) if length < 3000 else title
         titles.append(strip_calls(head, lambda n: "") if head else (title if i == 1 else f"{i}"))
+        if opens or first == cut:
+            listed.append((i, titles[-1]))
 
     names = {id(p): f"images/i{n}.{p.ext}" for n, p in enumerate(pictures(blocks), 1)}
+    cover = about.cover if about else None
+    # the marks of the printed pages get their ids: [(file, number, label)]
+    marks: list[tuple[str, int, str]] = []
 
-    def xhtml(i, ch):
-        body = html_body(ch, src=lambda pic: names[id(pic)], epub=True)
+    def xhtml(name, head, body, kind=""):
+        def mark(m):
+            marks.append((name, len(marks) + 1, m.group(1)))
+            return f'id="pg{len(marks)}" title="{m.group(1)}"'
+        body = re.sub(r'id="pg" title="([^"]*)"', mark, body)
         return (f'<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n'
                 f'<html xmlns="http://www.w3.org/1999/xhtml" '
                 f'xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{lang}" lang="{lang}">\n'
-                f"<head><title>{_esc(titles[i - 1])}</title>"
+                f"<head><title>{_esc(head)}</title>"
                 f'<link rel="stylesheet" type="text/css" href="style.css"/></head>\n'
-                f"<body>\n{body}\n</body>\n</html>\n")
-    manifest = "\n".join(f'<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>'
-                         for i in range(1, len(chapters) + 1))
-    manifest += "".join(f'\n<item id="i{n}" href="{name}" media-type="{p.mime}"/>'
-                        for n, p in enumerate(pictures(blocks), 1)
-                        for name in [names[id(p)]])
-    spine = "\n".join(f'<itemref idref="c{i}"/>' for i in range(1, len(chapters) + 1))
+                f"<body{kind}>\n{body}\n</body>\n</html>\n")
+    pages = [(f"c{i}.xhtml", xhtml(f"c{i}.xhtml", titles[i - 1], html_body(
+        ch, src=lambda pic: names[id(pic)], epub=True))) for i, ch in enumerate(chapters, 1)]
+    files = [(names[id(p)], p, "") for p in pictures(blocks)]
+    if cover:
+        files.append((f"images/cover.{cover.ext}", cover, ' properties="cover-image"'))
+        pages.insert(0, ("cover.xhtml", xhtml("cover.xhtml", title, (
+            f'<img src="images/cover.{cover.ext}" alt="{html.escape(title)}"/>'),
+            ' class="cover" epub:type="cover"')))
+    manifest = "\n".join(f'<item id="{name[:-6]}" href="{name}" '
+                         f'media-type="application/xhtml+xml"/>' for name, _ in pages)
+    manifest += "".join(f'\n<item id="i{n}" href="{name}" media-type="{p.mime}"{more}/>'
+                        for n, (name, p, more) in enumerate(files, 1))
+    spine = "\n".join(f'<itemref idref="{name[:-6]}"/>' for name, _ in pages)
     modified = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     opf = f"""<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id" xml:lang="{lang}">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
 <dc:identifier id="id">{book_id}</dc:identifier>
-<dc:title>{_esc(title)}</dc:title>
-<dc:language>{lang}</dc:language>
-{f"<dc:creator>{_esc(author)}</dc:creator>" if author else ""}<meta property="dcterms:modified">{modified}</meta>
+{_metadata(title, lang, author or (about.author if about else ""), about)}
+{f'<meta name="cover" content="i{len(files)}"/>' if cover else ""}<meta property="dcterms:modified">{modified}</meta>
 </metadata>
 <manifest>
 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
@@ -240,17 +386,12 @@ def write_epub(blocks, title: str, lang: str, out: Path, author: str = "") -> No
 </spine>
 </package>
 """
-    # the table of contents: the files that start a chapter (a long chapter
-    # is cut in several files: the ones that go on are not listed)
-    cut = "h1" if any(b[0] == "h1" for b in blocks) else "h2"
-    listed = [(i, t) for i, (t, ch) in enumerate(zip(titles, chapters), 1)
-              if i == 1 or next((k for k, _ in ch if k not in ("img", "note")), None) == cut]
     items = "\n".join(f'<li><a href="c{i}.xhtml">{_esc(t)}</a></li>' for i, t in listed)
-    nav = (f'<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n'
-           f'<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" '
-           f'xml:lang="{lang}" lang="{lang}">\n<head><title>{_esc(title)}</title></head>\n'
-           f'<body><nav epub:type="toc" id="toc"><h1>{_esc(title)}</h1><ol>\n{items}\n</ol></nav>'
-           f"</body>\n</html>\n")
+    page_list = "\n".join(f'<li><a href="{name}#pg{n}">{t}</a></li>' for name, n, t in marks)
+    nav = xhtml("nav.xhtml", title, (
+        f'<nav epub:type="toc" id="toc"><h1>{_esc(title)}</h1><ol>\n{items}\n</ol></nav>'
+        + (f'\n<nav epub:type="page-list" hidden=""><ol>\n{page_list}\n</ol></nav>'
+           if marks else "")))
     points = "\n".join(f'<navPoint id="p{i}" playOrder="{n}"><navLabel><text>{_esc(t)}</text>'
                        f'</navLabel><content src="c{i}.xhtml"/></navPoint>'
                        for n, (i, t) in enumerate(listed, 1))
@@ -258,7 +399,6 @@ def write_epub(blocks, title: str, lang: str, out: Path, author: str = "") -> No
            f'version="2005-1"><head><meta name="dtb:uid" content="{book_id}"/></head>'
            f"<docTitle><text>{_esc(title)}</text></docTitle><navMap>\n{points}\n</navMap></ncx>\n")
     # never an EPUB with a chapter that readers refuse
-    pages = [(f"c{i}.xhtml", xhtml(i, ch)) for i, ch in enumerate(chapters, 1)]
     for name, data in [("content.opf", opf), ("nav.xhtml", nav), ("toc.ncx", ncx), *pages]:
         try:
             ElementTree.fromstring(data.encode("utf-8"))
@@ -278,12 +418,12 @@ def write_epub(blocks, title: str, lang: str, out: Path, author: str = "") -> No
             z.writestr(f"OEBPS/{name}", data, compress_type=zipfile.ZIP_DEFLATED)
         for name, data in pages:
             z.writestr(f"OEBPS/{name}", data, compress_type=zipfile.ZIP_DEFLATED)
-        for p in pictures(blocks):                 # already compressed
-            z.writestr(f"OEBPS/{names[id(p)]}", p.data, compress_type=zipfile.ZIP_STORED)
+        for name, p, _ in files:                   # already compressed
+            z.writestr(f"OEBPS/{name}", p.data, compress_type=zipfile.ZIP_STORED)
     tmp.replace(out)
 
 
-def write_pdf(blocks, title: str, lang: str, out: Path) -> None:
+def write_pdf(blocks, title: str, lang: str, out: Path, about: About | None = None) -> None:
     """A5 pages laid out by MuPDF from the HTML, page numbers at the foot."""
     import pymupdf
     css = CSS + "body { font-size: 11pt; margin: 0; } p { margin-bottom: .35em; }"
@@ -318,7 +458,9 @@ def write_pdf(blocks, title: str, lang: str, out: Path) -> None:
     writer.close()
     # page numbers and the document's title and language
     with pymupdf.open(stream=buf.getvalue(), filetype="pdf") as doc:
-        doc.set_metadata({"title": title, "producer": "IA-K"})
+        doc.set_metadata({"title": title, "producer": "IA-K",
+                          "author": about.author if about else "",
+                          "subject": " ".join(about.notice(title)) if about else ""})
         for i, p in enumerate(doc, 1):
             p.insert_textbox(pymupdf.Rect(0, page.height - 36, page.width, page.height - 20),
                              str(i), fontsize=8, align=1, color=(0.35, 0.35, 0.35))
@@ -328,11 +470,14 @@ def write_pdf(blocks, title: str, lang: str, out: Path) -> None:
     tmp.replace(out)
 
 
-def write_docx(blocks, title: str, lang: str, out: Path) -> None:
+def write_docx(blocks, title: str, lang: str, out: Path, about: About | None = None) -> None:
     import docx
     d = docx.Document()
     d.core_properties.title = title
     d.core_properties.language = lang
+    if about:                                      # Word refuses more than 255 characters
+        d.core_properties.author = about.author[:255]
+        d.core_properties.comments = " ".join(about.notice(title))[:255]
     from docx.shared import Pt
 
     def runs(par, text):                   # note calls as superscripts
@@ -390,10 +535,11 @@ def _rtf_calls(text: str) -> str:
                    for p in split_calls(text))
 
 
-def write_rtf(blocks, title: str, lang: str, out: Path) -> None:
+def write_rtf(blocks, title: str, lang: str, out: Path, about: About | None = None) -> None:
     lines = ["{\\rtf1\\ansi\\ansicpg1252\\deff0",
              "{\\fonttbl{\\f0\\froman Times New Roman;}{\\f1\\fmodern Courier New;}}",
-             f"{{\\info{{\\title {_rtf(title)}}}}}", "\\fs24"]
+             f"{{\\info{{\\title {_rtf(title)}}}"
+             f"{{\\author {_rtf(about.author if about else '')}}}}}", "\\fs24"]
     for kind, text in arranged(blocks):
         if kind == "note":
             n, body = text
@@ -440,7 +586,7 @@ def write_text(blocks, title: str, lang: str, out: Path, markdown: bool) -> None
                 folder = out.with_name(out.stem + "_images")
                 folder.mkdir(exist_ok=True)
                 (folder / f"i{n_img}.{text.ext}").write_bytes(text.data)
-                parts.append(f"![](<{folder.name}/i{n_img}.{text.ext}>)")
+                parts.append(f"![{text.alt}](<{folder.name}/i{n_img}.{text.ext}>)")
             else:
                 parts.append("[illustration]")
             prev_li = False
@@ -588,7 +734,7 @@ def gutenberg_html(blocks, title: str, lang: str, src) -> str:
             out.append(f"<h2>{_pg_inline(value)}</h2>")
         elif kind == "img":
             out.append(f'<div class="figcenter"><img src="{html.escape(src(value))}" '
-                       f'alt=""></div>')
+                       f'alt="{html.escape(value.alt)}"></div>')
         elif kind == "li":
             out.append(f"<ul><li>{_pg_inline(value)}</li></ul>")
         elif kind in ("quote", "code"):
@@ -670,19 +816,25 @@ def clean(blocks) -> list[tuple]:
     return out
 
 
-def write(blocks, fmt: str, title: str, lang: str, out: Path) -> None:
+def write(blocks, fmt: str, title: str, lang: str, out: Path, about: About | None = None) -> None:
+    if about:
+        blocks = with_notice(blocks, title, lang, about)
+    if fmt != "epub":                             # the printed pages: for EPUB only
+        blocks = [(k, PAGE.sub("", v) if isinstance(v, str) else
+                   (v[0], PAGE.sub("", v[1])) if k == "note" else v)
+                  for k, v in blocks if k not in ("page", "break")]
     blocks, title = clean(blocks), ILLEGAL.sub("", title)
     out.parent.mkdir(parents=True, exist_ok=True)
     if fmt == "pdf":
-        write_pdf(blocks, title, lang, out)
+        write_pdf(blocks, title, lang, out, about)
     elif fmt == "epub":
-        write_epub(blocks, title, lang, out)
+        write_epub(blocks, title, lang, out, about=about)
     elif fmt == "html":
-        write_html(blocks, title, lang, out)
+        write_html(blocks, title, lang, out, about)
     elif fmt == "docx":
-        write_docx(blocks, title, lang, out)
+        write_docx(blocks, title, lang, out, about)
     elif fmt == "rtf":
-        write_rtf(blocks, title, lang, out)
+        write_rtf(blocks, title, lang, out, about)
     elif fmt in ("md", "txt"):
         write_text(blocks, title, lang, out, markdown=fmt == "md")
     elif fmt == "gutenberg":

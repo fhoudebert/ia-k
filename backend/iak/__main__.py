@@ -27,6 +27,9 @@
     python -m iak fulltext ID|FILE.epub [--format epub|pdf|html|docx|rtf|md] [-o F]
                                           a scanned document as real text, its
                                           illustrations kept
+    python -m iak convert-folder FOLDER OUTPUT [--format epub] [--metadata F.csv]
+                                          the PDFs of a folder as books, without
+                                          importing them (their own text layer)
     python -m iak export ANALYSIS [-o F]  an analysis (summary, comparison...) as Markdown
     python -m iak translate ID --to en    translate a document page by page (kept),
                                           or --text "..." / --file F.txt; --out FILE
@@ -60,6 +63,22 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def _out(text: str = "") -> None:
     print(text)
+
+
+def _book_args(p) -> None:
+    """What a made book says of the original and of itself."""
+    p.add_argument("--mention", metavar="TEXT|@FILE",
+                   help="a notice added to the book, with fields: {titre} {auteur} {editeur} "
+                        "{date} {droits} {lien} {fichier} {jour}; a line whose fields are all "
+                        "empty is left out")
+    p.add_argument("--mention-at", choices=("start", "end", "both"), default="start")
+    p.add_argument("--no-cover", action="store_true",
+                   help="EPUB: no cover made from the first page of the PDF")
+
+
+def _mention(args) -> str:
+    text = args.mention or ""
+    return Path(text[1:]).read_text(encoding="utf-8-sig") if text.startswith("@") else text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -187,6 +206,31 @@ def main(argv: list[str] | None = None) -> int:
                         "For a PDF, its scanned pages are read again, and the doubtful "
                         "words checked first against the PDF's own text layer (ABBYY...)")
     p.add_argument("-o", "--out", type=Path, help="copy the result here")
+    for name in ("title", "author", "publisher", "date", "rights", "link"):
+        p.add_argument(f"--{name}", help="of the original (default: what the PDF says)"
+                       if name in ("title", "author") else "of the original")
+    _book_args(p)
+    p = sub.add_parser("convert-folder", help="the PDFs of a folder, without importing them")
+    p.add_argument("folder", type=Path)
+    p.add_argument("output", type=Path, help="folder of the results, and of their report")
+    p.add_argument("--format", default="epub", choices=("epub", "pdf", "html", "docx", "rtf",
+                                                          "md", "gutenberg"))
+    p.add_argument("--no-recursive", action="store_true", help="not the subfolders")
+    p.add_argument("--again", action="store_true", help="also the books already made")
+    p.add_argument("--metadata", type=Path, metavar="CSV",
+                   help="a table with the columns fichier, titre, auteur, editeur, date, droits, "
+                        "lien (default: metadonnees.csv in the folder)")
+    p.add_argument("--workers", type=int, help="books made at once (default: half the processor "
+                                               "cores, four at most)")
+    p.add_argument("--ocr", action="store_true",
+                   help="read the pages without text with Tesseract (slow)")
+    p.add_argument("--no-illustrations", action="store_true", help="text only")
+    p.add_argument("--no-notes", action="store_true")
+    p.add_argument("--typography", choices=("auto", "yes", "no"), default="auto")
+    p.add_argument("--old-print", action="store_true")
+    p.add_argument("--keep-cut-words", action="store_true")
+    p.add_argument("--modern", action="store_true")
+    _book_args(p)
     p = sub.add_parser("export")
     p.add_argument("analysis", type=int, help="analysis id (see analyses)")
     p.add_argument("-o", "--out", type=Path, help="file to write (default: printed)")
@@ -269,6 +313,31 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{f} {pg['label']}: {conf}", file=sys.stderr)
         return 1 if failed else 0
 
+    if args.cmd == "convert-folder":
+        # no library either
+        from . import batch
+
+        def show(done, total, name):
+            print(f"  {done}/{total} {name}", file=sys.stderr, flush=True)
+        options = {
+            "format": args.format, "illustrations": not args.no_illustrations,
+            "notes": not args.no_notes, "ocr": args.ocr, "langs": args.ocr_langs,
+            "tesseract": args.tesseract, "mention": _mention(args),
+            "mention_at": args.mention_at, "cover": not args.no_cover,
+            "finish": {"typography": {"auto": None, "yes": True, "no": False}[args.typography],
+                       "old_print": args.old_print, "cut_words": not args.keep_cut_words,
+                       "modern": args.modern}}
+        try:
+            r = batch.convert_folder(args.folder, args.output, options, not args.no_recursive,
+                                     args.again, args.workers, args.metadata, show)
+        except (batch.BatchError, OSError) as exc:
+            _out(str(exc))
+            return 1
+        _out(f"{r['found']} PDFs: {r['converted']} converted, {r['already']} already done, "
+             f"{r['no_text']} without text, {r['errors']} errors\nreport: {r['report']}")
+        for m in r["messages"]:
+            _out(f"  ! {m}")
+        return 1 if r["errors"] else 0
     if args.cmd == "serve":
         from . import api
         try:
@@ -389,6 +458,7 @@ def main(argv: list[str] | None = None) -> int:
 
             from . import fulltext, ocr, transcription
             from .book import BookError
+            from .bookformats import ABOUT
             vision = fix = focus = None
             method = "vision" if args.vision else args.method
             if method in ("vision", "focus"):
@@ -410,7 +480,10 @@ def main(argv: list[str] | None = None) -> int:
                     r = fulltext.convert(lib, int(args.target), args.format,
                                          not args.no_illustrations, method, vision, progress,
                                          notes=not args.no_notes, fix_client=fix,
-                                         focus_client=focus, finish=finish)
+                                         focus_client=focus, finish=finish,
+                                         about={k: getattr(args, k) for k in ABOUT},
+                                         mention=_mention(args), mention_at=args.mention_at,
+                                         cover=not args.no_cover)
                     out = fulltext.output_dir(lib, int(args.target)) / r["file"]
                 else:
                     src = Path(args.target)

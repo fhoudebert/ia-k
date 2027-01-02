@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import (__version__, analyze, answer, book, collection, db, doubt, embed, export, extract,
+from . import (__version__, analyze, answer, batch, book, bookformats, collection, db, doubt, embed, export, extract,
                folders, fulltext, ocr, search, servers, transcription, translate)
 from .library import Library
 
@@ -192,8 +192,16 @@ class App:
             for old in sorted(self.jobs)[:-200]:
                 if self.jobs[old].status in ("done", "error"):
                     del self.jobs[old]
-        self._queue.put(job)
+        if kind in OWN_THREAD:        # hours: the other jobs do not wait for it
+            threading.Thread(target=self._run, args=(job,), daemon=True,
+                             name=f"iak-{kind}").start()
+        else:
+            self._queue.put(job)
         return job
+
+    def active(self, kind: str) -> bool:
+        return any(j.kind == kind and j.status in ("queued", "running")
+                   for j in list(self.jobs.values()))
 
     def scan_active(self, folder_id: int) -> bool:
         return any(j.kind == "scan" and j.params.get("folder_id") == folder_id
@@ -227,26 +235,28 @@ class App:
 
     def _worker(self) -> None:
         while True:
-            job = self._queue.get()
-            if job.cancel:
-                job.status, job.finished = "cancelled", time.time()
-                continue
-            job.status = "running"
-            try:
-                with self.library() as lib:
-                    job.result = JOBS[job.kind](self, lib, job)
-                job.status = "cancelled" if job.cancel else "done"
-            except ApiError as exc:
-                job.status, job.error = "error", str(exc)
-            except (analyze.AnalysisError, servers.ServerError, embed.EmbeddingMismatch,
-                    translate.TranslateError, KeyError, OSError) as exc:
-                job.status, job.error = "error", str(exc)
-            except sqlite3.OperationalError as exc:
-                job.status, job.error = "error", BUSY if _locked(exc) else f"database: {exc}"
-            except Exception as exc:  # report, keep the worker alive
-                job.status, job.error = "error", f"{type(exc).__name__}: {exc}"
-                traceback.print_exc()
-            job.finished = time.time()
+            self._run(self._queue.get())
+
+    def _run(self, job: Job) -> None:
+        if job.cancel:
+            job.status, job.finished = "cancelled", time.time()
+            return
+        job.status = "running"
+        try:
+            with self.library() as lib:
+                job.result = JOBS[job.kind](self, lib, job)
+            job.status = "cancelled" if job.cancel else "done"
+        except ApiError as exc:
+            job.status, job.error = "error", str(exc)
+        except (analyze.AnalysisError, servers.ServerError, embed.EmbeddingMismatch,
+                translate.TranslateError, KeyError, OSError) as exc:
+            job.status, job.error = "error", str(exc)
+        except sqlite3.OperationalError as exc:
+            job.status, job.error = "error", BUSY if _locked(exc) else f"database: {exc}"
+        except Exception as exc:  # report, keep the worker alive
+            job.status, job.error = "error", f"{type(exc).__name__}: {exc}"
+            traceback.print_exc()
+        job.finished = time.time()
 
 
 # ---------------------------------------------------------------- jobs
@@ -371,7 +381,8 @@ def job_fulltext(app: App, lib: Library, job: Job):
                                 p.get("notes", True), fix, focus,
                                 fulltext.Finish(p.get("typography"), bool(p.get("old_print")),
                                                 p.get("cut_words", True) is not False,
-                                                bool(p.get("modern"))))
+                                                bool(p.get("modern"))),
+                                **(p.get("book") or {}))
     except (fulltext.FullTextError, ocr.OcrError) as exc:
         if job.cancel:
             return {"cancelled": True}
@@ -456,11 +467,57 @@ def job_translate_document(app: App, lib: Library, job: Job):
             "seconds": round(time.perf_counter() - t0, 1)}
 
 
-JOBS = {"import": job_import, "embed": job_embed, "reindex": job_reindex,
+def job_convert_folder(app: App, lib: Library, job: Job):
+    p = job.params
+
+    def progress(done, total, name):
+        job.progress = {"step": "convert_folder", "done": done, "total": total, "file": name}
+    try:
+        return batch.convert_folder(p["source"], p["output"], p["options"], p["recursive"],
+                                    p["again"], p["workers"], p["table"], progress,
+                                    lambda: job.cancel)
+    except batch.BatchError as exc:
+        raise ApiError(409, str(exc))
+
+
+# jobs with a thread of their own
+OWN_THREAD = {"convert_folder"}
+JOBS = {"convert_folder": job_convert_folder, "import": job_import, "embed": job_embed, "reindex": job_reindex,
         "look": job_look, "summarize": job_summarize, "compare": job_compare,
         "translate": job_translate, "translate_document": job_translate_document,
         "read": job_read, "vectors": job_vectors, "scan": job_scan,
         "fulltext": job_fulltext}
+
+
+# ---------------------------------------------------------------- notice, about
+
+def notice_of(con, lang: str) -> dict:
+    """The notice added to the books made, as last used."""
+    saved = db.get_setting(con, "notice") or {}
+    default = bookformats.DEFAULT_NOTICE["fr" if lang.startswith("fr") else "en"]
+    return {"on": bool(saved.get("on")), "text": saved.get("text") or default,
+            "at": saved.get("at") or "start", "default": default}
+
+
+def book_options(con, body: dict) -> dict:
+    """{about, mention, mention_at, cover} from a request; the notice is kept
+    for the next ones."""
+    out = {"cover": body.get("cover", True) is not False}
+    about = body.get("about")
+    if about is not None:
+        if not isinstance(about, dict):
+            raise ApiError(400, "about is an object")
+        out["about"] = {k: str(about.get(k) or "").strip()[:500] for k in bookformats.ABOUT}
+    notice = body.get("notice")
+    if notice is not None:
+        if not isinstance(notice, dict) or notice.get("at", "start") not in ("start", "end", "both"):
+            raise ApiError(400, "notice is {on, text, at: start, end or both}")
+        kept = {"on": bool(notice.get("on")), "text": str(notice.get("text") or "")[:5000],
+                "at": notice.get("at", "start")}
+        db.set_setting(con, "notice", kept)
+        if kept["on"]:
+            out.update(mention=kept["text"], mention_at=kept["at"])
+    return out
 
 
 # ---------------------------------------------------------------- views
@@ -929,7 +986,9 @@ class Handler(BaseHTTPRequestHandler):
         null (French books) | true | false, "old_print": false, "cut_words": true,
         "modern": false (17th-18th century spelling modernised), "method": "library" (a PDF: the library's text, default) | "ocr"|"focus"|"fix"|"vision"
         (an EPUB: default ocr; a PDF: its scanned pages read again, checked against its
-        own text layer)}: a job."""
+        own text layer), "about": {"title", "author", "publisher", "date", "rights",
+        "link"} (kept for this document), "notice": {"on", "text", "at": "start" | "end"
+        | "both"} (kept for the next books), "cover": true}: a job."""
         body = self._body()
         fmt = body.get("format", "epub")
         if fmt not in fulltext.FORMATS:
@@ -943,6 +1002,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "no such document")
             if d["kind"] not in ("pdf", "image", "epub"):
                 raise ApiError(409, f"{d['name']} is already text")
+            book = book_options(lib.con, body)
+            if "about" in book:
+                db.set_setting(lib.con, f"about.{int(doc_id)}", book["about"])
         job = self.app.submit("fulltext", {"doc_id": int(doc_id), "format": fmt,
                                            "illustrations": body.get("illustrations", True)
                                            is not False, "method": method,
@@ -951,8 +1013,29 @@ class Handler(BaseHTTPRequestHandler):
                                            "old_print": bool(body.get("old_print")),
                                            "cut_words": body.get("cut_words", True)
                                            is not False,
-                                           "modern": bool(body.get("modern"))})
+                                           "modern": bool(body.get("modern")),
+                                           "book": book})
         self._json(202, {"job": job.id})
+
+    @route("GET", r"/api/documents/(\d+)/about")
+    def about_get(self, doc_id, query):
+        """What a full-text version will say of the original (given before, or
+        the PDF's own title and author), and the notice as last used."""
+        with self.app.library() as lib:
+            d = lib.document(int(doc_id))
+            if d is None:
+                raise ApiError(404, "no such document")
+            meta = json.loads(d["meta"] or "{}")
+            about = {k: "" for k in bookformats.ABOUT}
+            about.update(title=meta.get("title") or Path(d["name"]).stem,
+                         author=meta.get("author") or "")
+            about.update(db.get_setting(lib.con, f"about.{int(doc_id)}") or {})
+            self._json(200, {"about": about, "notice": notice_of(lib.con, self.app.lang)})
+
+    @route("GET", "/api/notice")
+    def notice_get(self, query):
+        with self.app.library() as lib:
+            self._json(200, notice_of(lib.con, self.app.lang))
 
     def _fulltext_file(self, lib, doc_id, name) -> Path:
         name = str(name or "")
@@ -1016,6 +1099,54 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, str(exc))
         job = self.app.submit("scan", {"folder_id": f["id"]})
         self._json(201, {**f, "job": job.id})
+
+    @route("POST", "/api/convert-folder")
+    def convert_folder(self, query):
+        """{"source", "output", "recursive": true, "again": false, "workers", "table"
+        (CSV), "ocr": false, and the options of a full-text version}: convert the
+        PDFs of a folder without importing them: a job. "preview": true only says
+        what there is to do."""
+        body = self._body()
+        source, output = (str(body.get(k) or "").strip() for k in ("source", "output"))
+        if not source or not Path(source).is_dir():
+            raise ApiError(400, "choose a folder")
+        src, fmt = Path(source).resolve(), body.get("format", "epub")
+        dst = Path(output).expanduser().resolve() if output else src.with_name(f"{src.name}-{fmt}")
+        if fmt not in fulltext.FORMATS:
+            raise ApiError(400, f"format is one of {', '.join(fulltext.FORMATS)}")
+        if fmt == "pdf" and src == dst:
+            raise ApiError(400, "choose another folder for the results")
+        recursive, again = body.get("recursive", True) is not False, bool(body.get("again"))
+        table = str(body.get("table") or "").strip()
+        found = table or next((str(src / n) for n in batch.METADATA if (src / n).is_file()), "")
+        try:
+            lines = len(batch.metadata(Path(found))) if found else 0
+        except (batch.BatchError, OSError) as exc:
+            raise ApiError(400, str(exc))
+        if body.get("preview"):
+            todo, done = batch.plan(src, dst, fmt, recursive, again)
+            self._json(200, {"todo": len(todo), "already": done, "output": str(dst),
+                             "table": found, "table_lines": lines,
+                             "workers": batch.default_workers()})
+            return
+        if self.app.active("convert_folder"):
+            raise ApiError(409, "a folder is already being converted")
+        workers = body.get("workers")
+        with self.app.library() as lib:
+            options = book_options(lib.con, body)
+        options.pop("about", None)
+        options.update(
+            format=fmt, illustrations=body.get("illustrations", True) is not False,
+            notes=body.get("notes", True) is not False, ocr=bool(body.get("ocr")),
+            langs=self.app.ocr_langs, tesseract=self.app.tesseract,
+            finish={"typography": body.get("typography"), "old_print": bool(body.get("old_print")),
+                    "cut_words": body.get("cut_words", True) is not False,
+                    "modern": bool(body.get("modern"))})
+        job = self.app.submit("convert_folder", {
+            "source": str(src), "output": str(dst), "recursive": recursive, "again": again,
+            "workers": workers if isinstance(workers, int) and workers > 0 else None,
+            "table": found or None, "options": options})
+        self._json(202, {"job": job.id, "output": str(dst)})
 
     @route("PUT", r"/api/folders/(\d+)")
     def folder_update(self, folder_id, query):
@@ -1624,4 +1755,6 @@ def serve(app: App, port: int = 0, announce=sys.stdout, watch_stdin: bool = Fals
     except KeyboardInterrupt:
         pass
     finally:
+        for job in list(app.jobs.values()):       # its processes end with the application
+            job.cancel = True
         srv.server_close()

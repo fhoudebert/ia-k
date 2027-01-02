@@ -74,11 +74,11 @@ def _letters(s: str) -> str:
 
 
 def typo(text: str) -> str:
-    """French typography of one paragraph; the note calls are boundaries the
-    rules do not see (« mythe¹, que » keeps its comma against the call)."""
+    """French typography of one paragraph; the note calls and the page
+    marks are boundaries the rules do not see (« mythe¹, que » keeps its comma against the call)."""
     # here only: the long s and cut words need none of layout and its imports
-    from .layout import CALL_CLOSE, CALL_OPEN
-    pieces = re.split(f"({CALL_OPEN}\\d+{CALL_CLOSE})", text)
+    from .layout import CALL_CLOSE, CALL_OPEN, PAGE_CLOSE, PAGE_OPEN
+    pieces = re.split(f"({CALL_OPEN}\\d+{CALL_CLOSE}|{PAGE_OPEN}\\d+{PAGE_CLOSE})", text)
     texts, calls = pieces[0::2], pieces[1::2]
     out = _rules(M.join(texts)).split(M)
     if len(out) != len(texts) or _letters("".join(out)) != _letters("".join(texts)):

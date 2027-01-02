@@ -307,7 +307,16 @@ MOTTO = re.compile(rf"\W*{_MOTTO}(?:\W+(?:ET\W+)?{_MOTTO})*\W*")
 def headings(blocks: list[tuple], toc: list[str], typeset: bool,
              lexicon=frozenset()) -> tuple[list[tuple], int]:
     """The blocks with their headings decided, and the number of chapters."""
-    got = numbered(blocks) if typeset else None
-    out, n = got or structure(blocks, toc, lexicon)
+    # the marks of the printed pages (kind "page") stay where they are
+    texts = [b for b in blocks if b[0] != "page"]
+    got = numbered(texts) if typeset else None
+    if got:
+        new, n = got
+    else:
+        changes, n = plan(texts, toc, lexicon)
+        new = [changes.get(i, b) for i, b in enumerate(texts)]
+    left = iter(new)
+    out = [b if b[0] == "page" else next(left) for b in blocks]
     # the mottoes heading official papers are set large, but head no section
-    return [("p", b[1]) if b[0] == "h2" and MOTTO.fullmatch(b[1]) else b for b in out], n
+    return [("p", b[1]) if b[0] == "h2" and MOTTO.fullmatch(b[1]) else b
+            for b in out if b is not None], n

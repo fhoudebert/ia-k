@@ -48,6 +48,9 @@ Installation : [README.md](README.md) ; en anglais : [FEATURES.md](FEATURES.md).
   minute : les fichiers ajoutés ou modifiés y sont importés tout seuls. Un
   dossier situé sur la clé est retrouvé d'un ordinateur à l'autre, quelle que
   soit la lettre du lecteur.
+- **Convertir un dossier** : « Convertir un dossier… » fait un livre (EPUB,
+  PDF, Word…) de chaque PDF d'un dossier, **sans rien importer**. Voir
+  *Texte intégral*.
 - **Collections** : des groupes de documents nommés (par sujet, projet,
   fonds…) ; un document peut appartenir à plusieurs collections, passer de
   l'une à l'autre (« Déplacer vers la collection »), ou être rangé depuis la
@@ -94,6 +97,36 @@ Installation : [README.md](README.md) ; en anglais : [FEATURES.md](FEATURES.md).
   **illustrations** (photos, gravures, cartes) sont découpées et gardées à
   leur place. En EPUB, PDF A5, HTML, Word, RTF ou Markdown, bien plus léger
   que le scan (selon les illustrations gardées).
+- **Titre, auteur, couverture et mention** (sous le titre du même nom) :
+  titre, auteur, éditeur, date, lien vers la notice et droits vont dans les
+  métadonnées du fichier ; un EPUB reçoit une **couverture** tirée du PDF (la
+  page de titre quand il commence par la reliure ou la page de Google). Une
+  **mention personnalisée** peut ouvrir ou fermer le livre, dans tous les
+  formats : une première version est proposée, la vôtre est gardée pour les
+  conversions suivantes, et ses champs (`{titre}`, `{auteur}`, `{lien}`…)
+  sont remplis pour chaque livre.
+- **Pages imprimées** : les numéros imprimés ne se mêlent plus au texte ; en
+  EPUB, ils deviennent une liste de pages (« aller à la page 103 » sur les
+  liseuses qui la connaissent), pour citer l'ouvrage comme l'original.
+- **Convertir un dossier entier** (« Convertir un dossier… », dans la
+  bibliothèque), pour de gros lots de PDF qui ont déjà leur texte :
+
+  | | Convertir un dossier | Import puis conversion |
+  |---|---|---|
+  | Bibliothèque | rien n'est importé ni copié | les documents y entrent |
+  | Texte | celui que contient le PDF | le même, avec vos corrections et relectures |
+  | Pages sans texte | laissées, ou lues par Tesseract (option) | lues par Tesseract |
+  | Recherche, questions | non | oui |
+  | Pour | des centaines de livres, vite | un ouvrage à soigner |
+
+  Plusieurs livres sont faits en même temps, pendant que vous travaillez ;
+  un PDF abîmé n'arrête pas les autres ; une conversion interrompue reprend
+  où elle en était. Un tableau `metadonnees.csv` (colonnes `fichier`,
+  `titre`, `auteur`, `editeur`, `date`, `droits`, `lien`) donne les notices,
+  et `rapport-conversion.csv` dit pour chaque livre ses pages sans texte,
+  ses notes reliées, sa part de mots inconnus du dictionnaire : de quoi
+  choisir ceux à relire. En ligne de commande :
+  `./iak.sh convert-folder PDFS LIVRES --mention @mention.txt`.
 - Un **PDF scanné peut être relu** au lieu de reprendre le texte de la
   bibliothèque : Tesseract relit ses pages ; si le PDF porte déjà la couche
   de texte d'un autre OCR (ABBYY, Acrobat…), chaque mot douteux y est

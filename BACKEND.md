@@ -192,6 +192,23 @@ temporary file.
   pages, also when the next page starts with a capital if the paragraph
   plainly goes on (no full stop; a lowercase letter, a comma or a hyphen at
   its end).
+- **Printed page numbers** (`layout.page_numbers`). The numbers on the first
+  and last rows of the pages, alone or beside a running head, of which only
+  the longest run growing with the pages counts (never faster: plates have no
+  number), so that a year or a note is not one; a book in two parts may start
+  again at 1. The number and the running head on its row leave the text
+  (`drop_number`); `join_pages` marks where each page starts, by a block
+  `("page", label)` or, inside a paragraph, by private use characters
+  (`layout.PAGE`), which only the EPUB keeps (`page-list`).
+- **What a book says of itself** (`bookformats.About`). Title, author...,
+  the cover (`fulltext.cover_picture`: the first page of the PDF, or the
+  first after a binding, blank leaves or Google's notice) and a notice, whose
+  lines with only empty fields are left out.
+- **A folder without the library** (`iak/batch.py`). `fulltext.pdf_blocks`
+  on each PDF, in processes of their own (`spawn`; they end with the
+  application); when a PDF ends its process, those running are tried again
+  one by one. The job has its own thread, so that imports do not wait for it.
+  Resuming compares the dates of the book and of its PDF.
 - **Paragraphs** (`iak/layout.py`). From the lines of the page: the word
   boxes of an OCR page (when they still follow its text word for word), the
   lines and type sizes of a native page. A new paragraph starts at another
@@ -530,8 +547,10 @@ The interface talks to the engine through an HTTP API:
 | `GET /api/search?q=&mode=auto\|hybrid\|sem\|kw&n=&doc=&kind=&collection=` | passages with citations |
 | `POST /api/ask` `{"question", "doc_ids", "kinds", "collections", "history"}` | sourced answer |
 | `GET /api/collections`, `POST /api/collections` `{"name", "doc_ids"}` | collections with their counts; create one |
-| `GET`, `POST /api/documents/<id>/fulltext` `{"format", "illustrations", "notes", "method": "ocr"\|"focus"\|"fix"\|"vision", "typography": null\|true\|false, "cut_words", "old_print", "modern"}` | full-text versions of a document; make one (job) |
+| `GET`, `POST /api/documents/<id>/fulltext` `{"format", "illustrations", "notes", "method": "ocr"\|"focus"\|"fix"\|"vision", "typography": null\|true\|false, "cut_words", "old_print", "modern", "about": {"title", "author", "publisher", "date", "rights", "link"}, "notice": {"on", "text", "at": "start"\|"end"\|"both"}, "cover"}` | full-text versions of a document; make one (job) |
+| `GET /api/documents/<id>/about`, `GET /api/notice` | what a full-text version will say of the original, and the notice as last used |
 | `POST /api/documents/<id>/fulltext/save` `{"name", "path"}`, `/import` `{"name"}`, `DELETE …/fulltext?name=` | save a copy, add it to the library (job), delete it |
+| `POST /api/convert-folder` `{"source", "output", "recursive", "again", "workers", "table", "ocr", "notice", "cover", ...options of a full-text version, "preview"}` | convert the PDFs of a folder without importing them (job); `preview`: what there is to do |
 | `GET /api/folders`, `POST /api/folders` `{"path", "copy", "recursive", "watch", "name"}` | followed folders; follow one (its first scan is a job) |
 | `PUT /api/folders/<id>` `{"watch", "copy", "recursive"}`, `POST /api/folders/<id>/scan`, `DELETE /api/folders/<id>` | settings; scan now (job); stop following |
 | `GET`, `PUT` `{"name"}`, `DELETE /api/collections/<id>` | one collection: its documents, rename, delete |
@@ -546,7 +565,7 @@ The interface talks to the engine through an HTTP API:
 | `GET /api/units/<id>/doubts`, `GET /api/documents/<id>/doubts` | doubtful OCR words of a page, doubt of each page |
 | `GET /api/analyses/<id>/diff`, `POST /api/analyses/<id>/apply` | word differences with the page's text; use a reading as the text |
 | `POST /api/units/<id>/restore` | back to the extracted text |
-| `POST /api/jobs/<id>/cancel` | cancel a queued job, or stop a reading, a full-text version or a scan |
+| `POST /api/jobs/<id>/cancel` | cancel a queued job, or stop a reading, a full-text version, a scan or a folder conversion |
 | `POST /api/export/conversation` `{"turns": [{"question", "text", "status", "sources", "scope"}], "lang", "single", "path"}` | Markdown of an answer or a conversation (returned, or written to `path`) |
 | `GET /api/analyses/<id>/markdown?lang=fr`, `POST /api/analyses/<id>/export` `{"path", "lang"}` | an analysis as Markdown |
 | `GET /api/languages` | languages offered for translation |
